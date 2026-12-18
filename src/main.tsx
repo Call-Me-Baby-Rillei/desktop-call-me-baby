@@ -3,26 +3,36 @@ import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  AudioLines,
-  Mic,
-  MicOff,
-  Headphones,
-  HeadphoneOff,
-  ScreenShare,
+  ChevronRight,
+  Download,
+  Gauge,
+  LoaderCircle,
   Monitor,
   Phone,
   PhoneOff,
-  LogOut,
-  Download,
-  Gauge,
   Play,
+  RefreshCw,
+  ScreenShare,
+  Square,
+  TriangleAlert,
   Volume2,
   VolumeX,
-  Square,
-  ChevronRight,
-  Radio,
+  X,
 } from "lucide-react";
 import "./style.css";
+import { AccountCard } from "@/components/AccountCard";
+import { AppHeader } from "@/components/AppHeader";
+import { RoomSidebar, type SidebarParticipant } from "@/components/RoomSidebar";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  NativeSelect,
+  NativeSelectOption,
+} from "@/components/ui/native-select";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 
 type Account = { username: string };
 type Source = { id: string; title: string };
@@ -68,6 +78,19 @@ const show = (n: number | null, digits = 0) =>
 const describe = (label: string, v: Video | null) =>
   v &&
   `${label}: ${v.codec || "iniciando"}${v.hardware ? " (hardware)" : ""}, ${show(v.fps)} fps, ${show(v.codecMs, 1)} ms por quadro`;
+
+function Notice({ message }: { message: string }) {
+  return (
+    <div
+      role="alert"
+      className="flex w-full items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm text-destructive"
+    >
+      <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+      <span className="min-w-0 break-words">{message}</span>
+    </div>
+  );
+}
+
 function App() {
   const [user, setUser] = useState<Account | null>();
   const [channel, setChannel] = useState<Channel>();
@@ -80,6 +103,12 @@ function App() {
   const [update, setUpdate] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
   const [quality, setQuality] = useState("720p");
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [controlBusy, setControlBusy] = useState<"mute" | "deafen" | null>(
+    null,
+  );
+  const [shareOpen, setShareOpen] = useState(false);
+
   useEffect(() => {
     invoke<Account | null>("restore")
       .then(setUser)
@@ -103,6 +132,7 @@ function App() {
     if (joining) return;
     invoke<string | null>("check_update").then(setUpdate).catch(console.warn);
   }, [joining]);
+
   async function install() {
     setUpdating(true);
     setError("");
@@ -132,6 +162,25 @@ function App() {
       setBusy(false);
     }
   }
+  async function logout() {
+    setLoggingOut(true);
+    setError("");
+    try {
+      await invoke("leave").catch(() => undefined);
+      await invoke("logout");
+      setError("");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setUser(null);
+      setChannel(undefined);
+      setMetrics(undefined);
+      setSources(undefined);
+      setChosen("");
+      setShareOpen(false);
+      setLoggingOut(false);
+    }
+  }
   async function join() {
     setJoining(true);
     setError("");
@@ -144,6 +193,9 @@ function App() {
       setMetrics(undefined);
       setJoining(false);
       setSources(undefined);
+      setChosen("");
+      setShareOpen(false);
+      setControlBusy(null);
     }
   }
   async function action(type: string, params = {}) {
@@ -153,6 +205,16 @@ function App() {
     } catch (e) {
       setError(String(e));
     }
+  }
+  async function toggleControl(type: "mute" | "deafen") {
+    if (controlBusy) return;
+    setControlBusy(type);
+    await action(type);
+    setControlBusy(null);
+  }
+  function leaveRoom() {
+    setError("");
+    void invoke("leave").catch((e) => setError(String(e)));
   }
   async function selectWindow() {
     setBusy(true);
@@ -166,305 +228,597 @@ function App() {
       setBusy(false);
     }
   }
+  function changeShareOpen(open: boolean) {
+    setShareOpen(open);
+    setChosen("");
+    if (open && !channel?.source) {
+      void selectWindow();
+    } else if (!open) {
+      setSources(undefined);
+    }
+  }
+
   const me = channel?.members.find((p) => p.id === channel.id);
   const screens = channel?.members.filter((p) => p.stream) ?? [];
-  return (
-    <main>
-      <header>
-        <div className="brand">
-          <AudioLines /> Call Me Baby
+  const inRoom = Boolean(user && channel && me);
+  const notice = error || channel?.notice;
+  const metricsSummary = metrics
+    ? [
+        `App: ${show(metrics.cpu, 1)}% de CPU, ${show(metrics.ramMb)} MB`,
+        describe("Envio", metrics.upload),
+        describe("Recepção", metrics.player),
+        !metrics.saving && "Não foi possível salvar as métricas",
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "Medindo desempenho…";
+  const sidebarParticipants: SidebarParticipant[] =
+    channel?.members.map((p) => ({
+      id: p.id,
+      name: p.name,
+      isSelf: p.id === me?.id,
+      isSpeaking: channel.speaking.includes(p.id),
+      isSharing: Boolean(p.stream),
+      isWatching: Boolean(p.watching),
+    })) ?? [];
+
+  const sharePanel =
+    channel && me ? (
+      <div className="space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <ScreenShare aria-hidden="true" className="size-4 text-primary" />
+              Compartilhamento de janela
+            </h2>
+            <p className="mt-1 text-xs leading-5 text-muted-foreground">
+              Escolha uma janela e como ela será enviada para a sala.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Fechar compartilhamento de janela"
+            onClick={() => changeShareOpen(false)}
+            className="-mr-1 -mt-1 shrink-0"
+          >
+            <X aria-hidden="true" />
+          </Button>
         </div>
-        {user && (
-          <div className="profile">
-            {user.username}
-            {!joining && (
-              <button
-                onClick={async () => {
-                  setError("");
-                  try {
-                    await invoke("logout");
-                  } catch (e) {
-                    setError(String(e));
-                  } finally {
-                    setUser(null);
-                  }
-                }}
+
+        {channel.source ? (
+          <div className="space-y-3">
+            <div className="rounded-lg border border-primary/30 bg-primary/10 p-3">
+              <p className="flex items-center gap-2 text-xs font-medium">
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 rounded-full bg-success"
+                />
+                Compartilhamento ativo
+              </p>
+              <p
+                className="mt-2 truncate text-sm font-medium"
+                title={channel.source.title}
               >
-                <LogOut />
-                Sair da conta
-              </button>
+                {channel.source.title}
+              </p>
+              <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
+                {channel.quality}, 30 fps · Sem áudio do jogo
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              className="w-full"
+              onClick={() => {
+                void action("end");
+                changeShareOpen(false);
+              }}
+            >
+              <Square aria-hidden="true" />
+              Encerrar compartilhamento
+            </Button>
+          </div>
+        ) : sources === undefined ? (
+          <div className="flex min-h-32 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border/80 bg-muted/20 p-4 text-center">
+            {busy ? (
+              <p
+                role="status"
+                className="flex items-center gap-2 text-xs text-muted-foreground"
+              >
+                <LoaderCircle
+                  aria-hidden="true"
+                  className="size-4 animate-spin"
+                />
+                Buscando janelas…
+              </p>
+            ) : (
+              <>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  Não foi possível carregar as janelas.
+                </p>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void selectWindow()}
+                >
+                  Tentar novamente
+                </Button>
+              </>
             )}
           </div>
-        )}
-      </header>
-      {update && !joining && (
-        <div className="update" role="status">
-          <span>
-            {updating
-              ? `Baixando a versão ${update}. O aplicativo vai reabrir sozinho.`
-              : `Versão ${update} disponível.`}
-          </span>
-          <button className="primary" disabled={updating} onClick={install}>
-            <Download />
-            {updating ? "Atualizando…" : "Atualizar"}
-          </button>
-        </div>
-      )}
-      {(error || channel?.notice) && (
-        <p role="alert">{error || channel?.notice}</p>
-      )}
-      {user === undefined ? (
-        <p>Verificando sessão…</p>
-      ) : !user ? (
-        <form onSubmit={login}>
-          <h1>Entrar</h1>
-          <p>Use sua conta do Call Me Baby.</p>
-          <label>
-            E-mail ou nome de usuário
-            <input name="login" autoComplete="username" required />
-          </label>
-          <label>
-            Senha
-            <input
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              required
-            />
-          </label>
-          <label className="check">
-            <input name="remember" type="checkbox" />
-            Manter sessão neste computador
-          </label>
-          <button className="primary" disabled={busy}>
-            Entrar <ChevronRight />
-          </button>
-        </form>
-      ) : !channel || !me ? (
-        <section className="lobby">
-          <div className="wave">
-            {[14, 26, 44, 32, 74, 48, 20, 36, 56, 27, 16].map((n, i) => (
-              <i key={i} style={{ height: n }} />
-            ))}
-          </div>
-          <h1>Sala Geral</h1>
-          <p>
-            {joining
-              ? "Conectando ao canal de voz…"
-              : "Ao entrar, você ativa o microfone padrão do computador."}
-          </p>
-          {joining ? (
-            <button onClick={() => invoke("leave")}>Cancelar</button>
-          ) : (
-            <button
-              className="primary"
-              disabled={updating}
-              onClick={join}
+        ) : sources.length === 0 ? (
+          <div className="space-y-3 rounded-lg border border-dashed border-border/80 bg-muted/20 p-4 text-center">
+            <p className="text-xs leading-5 text-muted-foreground">
+              Nenhuma janela visível. Verifique a permissão de gravação de tela.
+            </p>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void selectWindow()}
             >
-              <Phone />
-              Entrar na sala
-            </button>
-          )}
-        </section>
-      ) : (
-        <>
-          <div className="heading">
-            <h1>Sala Geral</h1>
-            <span className="connected">
-              <Radio /> Voz conectada
-            </span>
+              <RefreshCw aria-hidden="true" />
+              Atualizar janelas
+            </Button>
           </div>
-          <div className="grid">
-            <aside>
-              <h2>Pessoas · {channel.members.length}</h2>
-              {channel.members.map((p) => (
-                <div className="person" key={p.id}>
-                  <b
-                    className={
-                      channel.speaking.includes(p.id) ? "speaking" : ""
-                    }
-                  >
-                    {Array.from(p.name)[0].toUpperCase()}
-                  </b>
-                  <span>
-                    {p.name}
-                    {p.id === me.id ? " (você)" : ""}
-                  </span>
-                  {p.stream && <Monitor />}
-                  {channel.speaking.includes(p.id) && <AudioLines />}
-                </div>
-              ))}
-            </aside>
-            <section>
-              <div className="heading">
-                <h2>Transmissões</h2>
-                {channel.source ? (
-                  <button onClick={() => action("end")}>
-                    <Square />
-                    Encerrar
-                  </button>
-                ) : (
-                  <button
-                    className="primary"
-                    disabled={busy}
-                    onClick={selectWindow}
-                  >
-                    <ScreenShare />
-                    Compartilhar janela
-                  </button>
-                )}
-              </div>
-              {sources ? (
-                <div className="picker">
-                  <label>
-                    Janela para compartilhar
-                    <select
-                      value={chosen}
-                      onChange={(e) => setChosen(e.target.value)}
-                    >
-                      <option value="">Selecione uma janela</option>
-                      {sources.map((w) => (
-                        <option key={w.id} value={w.id}>
-                          {w.title}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Qualidade
-                    <select
-                      value={quality}
-                      onChange={(e) => setQuality(e.target.value)}
-                    >
-                      <option value="720p">720p, 30 fps</option>
-                      <option value="1080p">1080p, 30 fps</option>
-                    </select>
-                  </label>
-                  <p>
-                    {sources.length
-                      ? "O primeiro espectador inicia a captura, sem áudio do jogo. 1080p usa mais CPU e internet."
-                      : "Nenhuma janela visível. Verifique a permissão de gravação de tela."}
-                  </p>
-                  <div className="buttons">
-                    <button onClick={() => setSources(undefined)}>
-                      Cancelar
-                    </button>
-                    <button
-                      className="primary"
-                      disabled={!chosen}
-                      onClick={() => {
-                        action("share", {
-                          source: sources.find((w) => w.id === chosen),
-                          quality,
-                        });
-                        setSources(undefined);
-                      }}
-                    >
-                      Anunciar
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-              {!screens.length && !sources && (
-                <div className="empty">
-                  <Monitor />
-                  <h3>Ninguém está transmitindo</h3>
-                  <p>
-                    Quando uma janela estiver disponível, escolha qual assistir.
-                  </p>
-                </div>
-              )}
-              {screens.map((p) => {
-                const viewers = channel.members.filter(
-                  (m) => m.watching === p.stream,
-                );
-                const mine = p.id === me.id,
-                  selected = me.watching === p.stream;
-                return (
-                  <article key={p.stream}>
-                    <div>
-                      <strong>{mine ? channel.source?.title : p.name}</strong>
-                      <p>
-                        {mine && channel.publishing
-                          ? `Ao vivo em até ${channel.quality} · `
-                          : ""}
-                        {viewers.length
-                          ? viewers
-                              .map(
-                                (v) =>
-                                  v.name +
-                                  (v.playing ? " assistindo" : " conectando"),
-                              )
-                              .join(", ")
-                          : "Aguardando espectadores"}
-                      </p>
-                    </div>
-                    {!mine && (
-                      <button
-                        onClick={() =>
-                          action("watch", { stream: selected ? "" : p.stream })
-                        }
-                      >
-                        {selected ? <Square /> : <Play />}
-                        {selected ? "Parar" : "Assistir"}
-                      </button>
-                    )}
-                  </article>
-                );
-              })}
-              {me.watching && (
-                <button onClick={() => action("game")}>
-                  {channel.game ? <Volume2 /> : <VolumeX />}Som da transmissão{" "}
-                  {channel.game ? "ativo" : "desativado"}
-                </button>
-              )}
-            </section>
-          </div>
-          <div className="metrics">
-            <span>
-              {metrics
-                ? [
-                    `App: ${show(metrics.cpu, 1)}% de CPU, ${show(metrics.ramMb)} MB`,
-                    describe("Envio", metrics.upload),
-                    describe("Recepção", metrics.player),
-                    !metrics.saving && "Não foi possível salvar as métricas",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")
-                : "Medindo desempenho…"}
-            </span>
-            <button
+        ) : (
+          <div className="space-y-4">
+            <div className="min-w-0 space-y-2">
+              <Label
+                htmlFor="window-picker"
+                className="text-xs text-muted-foreground"
+              >
+                Janela para compartilhar
+              </Label>
+              <NativeSelect
+                id="window-picker"
+                value={chosen}
+                onChange={(e) => setChosen(e.target.value)}
+                className="w-full"
+              >
+                <NativeSelectOption value="">
+                  Selecione uma janela
+                </NativeSelectOption>
+                {sources.map((w) => (
+                  <NativeSelectOption key={w.id} value={w.id}>
+                    {w.title}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </div>
+            <div className="space-y-2">
+              <Label
+                htmlFor="desktop-share-quality"
+                className="text-xs text-muted-foreground"
+              >
+                Qualidade
+              </Label>
+              <NativeSelect
+                id="desktop-share-quality"
+                value={quality}
+                onChange={(e) => setQuality(e.target.value)}
+                className="w-full"
+              >
+                <NativeSelectOption value="720p">
+                  720p, 30 fps
+                </NativeSelectOption>
+                <NativeSelectOption value="1080p">
+                  1080p, 30 fps
+                </NativeSelectOption>
+              </NativeSelect>
+            </div>
+            <p className="text-xs leading-5 text-muted-foreground text-pretty">
+              O primeiro espectador inicia a captura, sem áudio do jogo. 1080p
+              usa mais CPU e internet.
+            </p>
+            <Button
+              type="button"
+              className="w-full"
+              disabled={!chosen}
               onClick={() =>
-                invoke("open_metrics").catch((e) => setError(String(e)))
+                void action("share", {
+                  source: sources.find((w) => w.id === chosen),
+                  quality,
+                })
               }
             >
-              <Gauge />
-              Abrir métricas
-            </button>
+              <ScreenShare aria-hidden="true" />
+              Anunciar compartilhamento
+            </Button>
           </div>
-          <footer>
-            <button
-              className={channel.muted ? "off" : ""}
-              onClick={() => action("mute")}
-            >
-              {channel.muted ? <MicOff /> : <Mic />}
-              {channel.muted ? "Ativar microfone" : "Silenciar"}
-            </button>
-            <button
-              className={channel.deaf ? "off" : ""}
-              onClick={() => action("deafen")}
-            >
-              {channel.deaf ? <HeadphoneOff /> : <Headphones />}
-              {channel.deaf ? "Voltar a ouvir" : "Ensurdecer"}
-            </button>
-            <button className="exit" onClick={() => invoke("leave")}>
-              <PhoneOff />
-              Sair da sala
-            </button>
-          </footer>
-        </>
-      )}
-    </main>
+        )}
+      </div>
+    ) : null;
+
+  return (
+    <TooltipProvider delayDuration={200}>
+      <div
+        className={cn(
+          "flex w-full flex-col",
+          inRoom ? "h-dvh overflow-hidden" : "min-h-dvh",
+        )}
+      >
+        <a
+          href="#conteudo"
+          className="fixed left-4 top-3 z-50 -translate-y-24 rounded-lg bg-primary px-3 py-2 text-sm font-medium text-primary-foreground shadow-lg transition-transform focus:translate-y-0 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background"
+        >
+          Pular para o conteúdo
+        </a>
+        <AppHeader />
+
+        {inRoom && user && channel && me ? (
+          <main
+            id="conteudo"
+            className="flex min-h-0 w-full flex-1 flex-col"
+            tabIndex={-1}
+          >
+            <div className="flex min-h-0 w-full flex-1 flex-col gap-3 p-3 sm:p-4">
+              {notice && <Notice message={notice} />}
+
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-0.5">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                  <h1 className="text-lg font-semibold tracking-tight text-balance">
+                    Sala Geral
+                  </h1>
+                  <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <span
+                      className="relative flex size-1.5"
+                      aria-hidden="true"
+                    >
+                      <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-40" />
+                      <span className="relative inline-flex size-1.5 rounded-full bg-success" />
+                    </span>
+                    Voz conectada
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={leaveRoom}
+                >
+                  <PhoneOff aria-hidden="true" />
+                  Sair da sala
+                </Button>
+              </div>
+
+              <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto pb-1 min-[720px]:grid-cols-[16rem_minmax(0,1fr)] min-[960px]:grid-cols-[18rem_minmax(0,1fr)] min-[720px]:overflow-hidden">
+                <RoomSidebar
+                  participants={sidebarParticipants}
+                  micEnabled={!channel.muted}
+                  deafened={channel.deaf}
+                  micBusy={controlBusy === "mute"}
+                  deafBusy={controlBusy === "deafen"}
+                  onToggleMic={() => void toggleControl("mute")}
+                  onToggleDeafen={() => void toggleControl("deafen")}
+                  username={user.username}
+                  onLogout={logout}
+                  logoutBusy={loggingOut}
+                  share={{
+                    label: channel.source
+                      ? "Gerenciar compartilhamento de janela"
+                      : "Compartilhar janela",
+                    active: Boolean(channel.source),
+                    busy,
+                    content: sharePanel,
+                  }}
+                  shareOpen={shareOpen}
+                  onShareOpenChange={changeShareOpen}
+                />
+
+                <section className="flex min-h-[24rem] min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card/70 shadow-sm min-[720px]:min-h-0">
+                  <div className="flex shrink-0 flex-wrap items-start gap-3 border-b border-border/70 px-4 py-3.5 sm:px-5">
+                    <div className="min-w-0 space-y-0.5">
+                      <h2 className="text-sm font-semibold tracking-tight">
+                        Transmissões
+                      </h2>
+                      <p className="text-xs text-muted-foreground">
+                        Assista ao que está ao vivo.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-5">
+                    {!screens.length && (
+                      <div className="flex min-h-52 flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border/80 bg-muted/15 p-6 text-center">
+                        <span
+                          aria-hidden="true"
+                          className="mb-3 grid size-10 place-items-center rounded-xl border border-border bg-background/50 text-primary"
+                        >
+                          <Monitor className="size-5" />
+                        </span>
+                        <h3 className="text-sm font-medium">
+                          Ninguém está transmitindo
+                        </h3>
+                        <p className="mt-1.5 max-w-xs text-xs leading-5 text-muted-foreground text-pretty">
+                          Quando uma janela estiver disponível, escolha qual
+                          assistir.
+                        </p>
+                      </div>
+                    )}
+
+                    {screens.length > 0 && (
+                      <div className="space-y-2">
+                        {screens.map((p) => {
+                          const viewers = channel.members.filter(
+                            (m) => m.watching === p.stream,
+                          );
+                          const mine = p.id === me.id;
+                          const selected = me.watching === p.stream;
+                          return (
+                            <article
+                              key={p.stream}
+                              className={cn(
+                                "flex items-start justify-between gap-3 rounded-lg border px-3 py-3 transition-colors",
+                                selected
+                                  ? "border-primary/40 bg-primary/5"
+                                  : "border-border/70 bg-muted/20",
+                              )}
+                            >
+                              <div className="min-w-0">
+                                <strong className="block truncate text-sm font-medium">
+                                  {mine ? channel.source?.title : p.name}
+                                </strong>
+                                <p className="mt-1 text-xs leading-4 text-muted-foreground text-pretty">
+                                  {mine && channel.publishing
+                                    ? `Ao vivo em até ${channel.quality} · `
+                                    : ""}
+                                  {viewers.length
+                                    ? viewers
+                                        .map(
+                                          (v) =>
+                                            v.name +
+                                            (v.playing
+                                              ? " assistindo"
+                                              : " conectando"),
+                                        )
+                                        .join(", ")
+                                    : "Aguardando espectadores"}
+                                </p>
+                              </div>
+                              {!mine && (
+                                <Button
+                                  type="button"
+                                  variant={selected ? "secondary" : "default"}
+                                  size="sm"
+                                  className="shrink-0"
+                                  onClick={() =>
+                                    void action("watch", {
+                                      stream: selected ? "" : p.stream,
+                                    })
+                                  }
+                                >
+                                  {selected ? (
+                                    <Square aria-hidden="true" />
+                                  ) : (
+                                    <Play aria-hidden="true" />
+                                  )}
+                                  {selected ? "Parar" : "Assistir"}
+                                </Button>
+                              )}
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {me.watching && (
+                      <div className="mt-4 flex justify-end">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          aria-pressed={channel.game}
+                          onClick={() => void action("game")}
+                        >
+                          {channel.game ? (
+                            <Volume2 aria-hidden="true" />
+                          ) : (
+                            <VolumeX aria-hidden="true" />
+                          )}
+                          Som da transmissão{" "}
+                          {channel.game ? "ativo" : "desativado"}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-muted-foreground">
+                <span className="min-w-0 break-words tabular-nums">
+                  {metricsSummary}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    void invoke("open_metrics").catch((e) =>
+                      setError(String(e)),
+                    )
+                  }
+                >
+                  <Gauge aria-hidden="true" />
+                  Abrir métricas
+                </Button>
+              </div>
+            </div>
+          </main>
+        ) : (
+          <main
+            id="conteudo"
+            className="flex w-full flex-1 flex-col items-center justify-center gap-4 px-4 py-6 sm:px-6"
+            tabIndex={-1}
+          >
+            {update && !joining && (
+              <div
+                className="flex w-full max-w-xl flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm"
+                role="status"
+              >
+                <span className="flex min-w-0 items-start gap-2">
+                  <Download
+                    aria-hidden="true"
+                    className="mt-0.5 size-4 shrink-0 text-primary"
+                  />
+                  <span>
+                    {updating
+                      ? `Baixando a versão ${update}. O aplicativo vai reabrir sozinho.`
+                      : `Versão ${update} disponível.`}
+                  </span>
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={updating}
+                  onClick={() => void install()}
+                  className="shrink-0"
+                >
+                  {updating && (
+                    <LoaderCircle
+                      aria-hidden="true"
+                      className="animate-spin"
+                    />
+                  )}
+                  {updating ? "Atualizando…" : "Atualizar"}
+                </Button>
+              </div>
+            )}
+
+            {notice && <Notice message={notice} />}
+
+            {user === undefined ? (
+              <p
+                role="status"
+                className="flex items-center gap-2 text-sm text-muted-foreground"
+              >
+                <LoaderCircle
+                  aria-hidden="true"
+                  className="size-4 animate-spin"
+                />
+                Verificando sessão…
+              </p>
+            ) : !user ? (
+              <form
+                onSubmit={login}
+                className="w-full max-w-sm space-y-4 rounded-2xl border border-border bg-card/80 p-6 shadow-[0_28px_80px_-48px_rgb(0_0_0_/_0.95)] sm:p-7"
+              >
+                <div className="space-y-1.5">
+                  <h1 className="text-2xl font-semibold tracking-tight">
+                    Entrar
+                  </h1>
+                  <p className="text-sm leading-5 text-muted-foreground">
+                    Use sua conta do Call Me Baby.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="desktop-login">
+                    E-mail ou nome de usuário
+                  </Label>
+                  <Input
+                    id="desktop-login"
+                    name="login"
+                    autoComplete="username"
+                    spellCheck={false}
+                    required
+                    className="h-9"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="desktop-password">Senha</Label>
+                  <Input
+                    id="desktop-password"
+                    name="password"
+                    type="password"
+                    autoComplete="current-password"
+                    required
+                    className="h-9"
+                  />
+                </div>
+                <div className="flex items-start gap-2.5 pt-1">
+                  <Checkbox id="remember" name="remember" />
+                  <Label
+                    htmlFor="remember"
+                    className="text-sm font-normal leading-snug text-muted-foreground"
+                  >
+                    Manter sessão neste computador
+                  </Label>
+                </div>
+                <Button
+                  type="submit"
+                  className="h-10 w-full shadow-sm"
+                  disabled={busy}
+                >
+                  {busy && (
+                    <LoaderCircle
+                      aria-hidden="true"
+                      className="animate-spin"
+                    />
+                  )}
+                  {busy ? "Entrando…" : "Entrar"}
+                  {!busy && <ChevronRight aria-hidden="true" />}
+                </Button>
+              </form>
+            ) : (
+              <>
+                <section className="w-full max-w-lg rounded-2xl border border-border bg-card/80 p-6 text-center shadow-[0_28px_80px_-48px_rgb(0_0_0_/_0.95)] sm:p-8">
+                <div
+                  aria-hidden="true"
+                  className="mx-auto mb-4 flex h-11 items-end justify-center gap-1.5"
+                >
+                  {[10, 17, 29, 21, 39, 28, 14, 22, 33, 18, 11].map((n, i) => (
+                    <span
+                      key={i}
+                      className="w-1 rounded-full bg-primary"
+                      style={{ height: n }}
+                    />
+                  ))}
+                </div>
+                <h1 className="text-2xl font-semibold tracking-tight text-balance">
+                  Sala Geral
+                </h1>
+                <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground text-pretty">
+                  {joining
+                    ? "Conectando ao canal de voz…"
+                    : "Ao entrar, você ativa o microfone padrão do computador."}
+                </p>
+                {joining ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="mt-6 h-10 w-full"
+                    onClick={leaveRoom}
+                  >
+                    Cancelar
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    className="mt-6 h-10 w-full shadow-sm"
+                    disabled={updating}
+                    onClick={() => void join()}
+                  >
+                    <Phone aria-hidden="true" />
+                    Entrar na sala
+                  </Button>
+                )}
+                </section>
+                <AccountCard
+                  username={user.username}
+                  onLogout={logout}
+                  logoutBusy={loggingOut}
+                  className="w-full max-w-sm"
+                />
+              </>
+            )}
+          </main>
+        )}
+      </div>
+    </TooltipProvider>
   );
 }
+
 createRoot(document.getElementById("root")!).render(<App />);

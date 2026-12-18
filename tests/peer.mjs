@@ -70,7 +70,7 @@ async function join(name) {
   await click(p, "Entrar");
   await click(p, "Entrar na sala");
   await p
-    .getByText("Silenciar microfone")
+    .getByRole("button", { name: "Silenciar microfone" })
     .waitFor({ timeout: 12000 })
     .catch(async (e) => {
       console.log(await p.locator("body").innerText());
@@ -90,6 +90,7 @@ try {
       );
   });
   await click(p, "Compartilhar tela");
+  await click(p, "Iniciar compartilhamento");
   await p
     .locator("article")
     .filter({ hasText: "Browser" })
@@ -120,7 +121,7 @@ try {
     .getByText("Aguardando público")
     .waitFor();
   console.log("Sem público");
-  await click(p, "Encerrar");
+  await click(p, "Encerrar compartilhamento");
   await click(p, "Assistir");
   await p.waitForFunction(
     () => document.querySelector("video")?.videoWidth > 0,
