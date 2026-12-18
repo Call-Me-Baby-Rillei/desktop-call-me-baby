@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>NSMicrophoneUsageDescription</key><string>Converse com seus amigos na sala Geral.</string>
+<key>NSScreenCaptureUsageDescription</key><string>Compartilhe a janela escolhida com os espectadores da sala.</string>
+</dict></plist>

@@ -1,0 +1,26 @@
+[package]
+name = "callmebaby"
+version = "0.1.0"
+edition = "2024"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = {version="2",features= ["unstable"] }
+softbuffer="0.4"
+bytemuck="1"
+livekit = {version="0.14",features= ["rustls-tls-webpki-roots"] }
+tokio = {version="1",features= ["rt-multi-thread", "macros", "time", "sync"] }
+tokio-tungstenite = {version="0.30", features= ["rustls-tls-webpki-roots"] }
+futures-util="0.3"
+reqwest= {version="0.12",default-features=false,features= ["rustls-tls", "json"] }
+serde= {version="1",features= ["derive"] }
+serde_json="1"
+keyring= {version="3",features= ["apple-native", "windows-native"] }
+
+[features]
+local = []
+
+[profile.dev]
+debug = 0

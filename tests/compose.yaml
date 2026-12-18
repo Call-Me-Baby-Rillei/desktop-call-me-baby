@@ -1,0 +1,64 @@
+services:
+  livekit:
+    image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    stop_grace_period: 30s
+    expose:
+      - "7880"
+    ports:
+      - "127.0.0.1:17880:7880"
+      - "127.0.0.1:17881:17881/tcp"
+      - "127.0.0.1:17882:17882/udp"
+    environment:
+      NODE_IP: "${LIVEKIT_PUBLIC_IP:?Set LIVEKIT_PUBLIC_IP}"
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?Set LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET:?Set LIVEKIT_API_SECRET}"
+    command:
+      - --bind=0.0.0.0
+      - --udp-port=17882
+      - --rtc.tcp_port=17881
+      - --room.empty_timeout=60
+      - --room.departure_timeout=15
+      - --logging.level=info
+      - --logging.json
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7880/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  app:
+    extends:
+      file: ../../frontend/compose.yaml
+      service: app
+    build: ../../frontend
+    ports: ["127.0.0.1:13000:3000"]
+  api:
+    extends:
+      file: ../../backend/compose.yaml
+      service: api
+    build: ../../backend
+    ports: ["127.0.0.1:18080:8080"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: cmb
+      POSTGRES_PASSWORD: tests
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD","pg_isready","-U","cmb"]
+      interval: 2s
+      timeout: 2s
+      retries: 10

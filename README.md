@@ -1,0 +1,50 @@
+# Call Me Baby Desktop
+
+Prova de conceito para Windows x64 e macOS Apple Silicon. Tauri 2 abre a interface React/Vite. O Rust autentica na API Go, controla a presença por WebSocket e conecta uma única sala do LiveKit Rust SDK. Não há SDK de mídia em JavaScript. Cadastro e emissão de convites continuam na web.
+
+## Rodar
+
+Use Node 22, Rust estável atualizado e os [pré-requisitos do Tauri](https://v2.tauri.app/start/prerequisites/). Windows requer a ferramenta MSVC de C++ com Windows SDK e WebView2. No Mac use as ferramentas do Xcode. A primeira compilação baixa o libwebrtc e pode levar vários minutos.
+
+Na pasta desktop, execute:
+
+```sh
+npm ci
+npm run tauri -- dev
+```
+
+Por padrão o app fala com o grupo real em callmebaby.rillei.cloud. Para testar contra a pilha local da pasta acima, suba o Compose de desenvolvimento e a API Go conforme o README de backend. Execute `npm run tauri -- dev --features local`. Esse modo usa 127.0.0.1 nas portas 8080 e 7880. Não precisa do Next.js em execução se já houver uma conta cadastrada.
+
+Use e-mail ou usuário e senha. A opção de manter a sessão salva somente o cookie no cofre do sistema. O Rust envia o Origin da aplicação web correspondente e reutiliza o contrato de autenticação. Nunca configure chaves de administração do LiveKit no cliente. O cookie não passa pelo React. A senha é enviada pela interface ao comando Rust e não é persistida.
+
+## Testar com dois computadores
+
+1. Abra o desktop em um computador e o site em outro, com contas distintas. Conecte fones e autorize o microfone. Entre na sala Geral. Confira voz bidirecional, quem está falando, silenciar e ensurdecer.
+2. No desktop, clique em Compartilhar janela e selecione uma janela de teste. No macOS permita a gravação de tela se solicitado e reabra o app se necessário. A listagem é local. Só a escolha explícita anuncia a transmissão.
+3. Aguarde sem espectadores. O capturador ativo e a publicação de tela só são criados quando o servidor sinaliza demanda. O app confere ID e título da janela antes de cada início. Se o título mudar em espera, selecione a janela novamente.
+4. Clique em Assistir no site. Ao parar, o anúncio deve permanecer e a publicação sair. Encerre o anúncio. Inverta os papéis e compartilhe uma aba do navegador com som. Assista no desktop, alterne o áudio da transmissão e feche o player. A voz continua.
+5. Saia da sala e entre novamente. Não deve haver seleção nem anúncio restaurados. Para revogar a sessão use Sair da conta.
+
+## Gerar o aplicativo
+
+- Windows x64, a partir do Windows: `npm run tauri -- build --bundles nsis`. Saída em `src-tauri/target/release/bundle/nsis/`. Se desktop for publicado como repositório independente, o workflow manual Windows x64 também gera um artefato para download sem criar uma release.
+- Mac Apple Silicon: `npm run tauri -- build --bundles app`. Saída em `src-tauri/target/release/bundle/macos/Call Me Baby.app`.
+
+Os builds de teste não incluem assinatura de distribuição ou atualizador. Não há instalador Windows verificado nesta etapa.
+
+## Limites do protótipo
+
+- Usa os dispositivos padrão e o módulo de áudio nativo do libwebrtc. Sem seletor de dispositivo ou ganho individual. Ensurdecer remove as assinaturas de áudio e mantém o estado do microfone.
+- Captura somente janela, sem áudio local do jogo. Teto de 1280 × 720, 30 fps, 3,5 Mbps, camada única, preferência H.264. Conversão I420 e apresentação em framebuffer nativo usam CPU. Nenhum quadro atravessa a ponte JS. Aceleração de hardware, custo em jogo e 720p60 ainda precisam ser medidos.
+- Recebe uma tela por vez com som opcional. A política verifica dono, revisão, origem e SID. O primeiro quadro apresentado confirma reprodução. Sem imagem em 10 segundos a escolha é cancelada. O fechamento do player encerra a assinatura. Perder a conexão exige nova entrada.
+- A captura usa o DesktopCapturer do SDK. Teste janelas protegidas e jogos em tela cheia exclusiva antes de contar com a captura. Não há fallback automático para o monitor.
+
+## Validação
+
+```sh
+npm run build
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --features local -- -D warnings
+```
+
+O teste de interoperabilidade requer as pastas backend e frontend irmãs, dependências npm do frontend instaladas, Docker Compose, Bash, OpenSSL e Google Chrome. Rode `bash tests/run.sh`. O script usa portas de loopback 13000, 14443, 17880 a 17882 e 18080. O Chrome de teste aponta os nomes cmb.test para um proxy TLS local com certificado efêmero. A API, o app web, o PostgreSQL temporário e o SFU ficam isolados da produção. A exceção de certificado fica restrita ao navegador de teste. O ensaio usa sinais sintéticos e o motor Rust sem a janela gráfica, sem acesso ao microfone físico ou à tela do usuário.
