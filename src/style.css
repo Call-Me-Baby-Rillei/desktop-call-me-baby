@@ -30,6 +30,7 @@ footer,
 article,
 .connected,
 .buttons,
+.metrics,
 .wave {
   display: flex;
   align-items: center;
@@ -37,6 +38,7 @@ article,
 }
 header,
 .heading,
+.metrics,
 article {
   justify-content: space-between;
 }
@@ -228,4 +230,10 @@ b {
   .heading {
     flex-wrap: wrap;
   }
+}
+.metrics {
+  margin: 18px 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: #b9b2bf;
 }

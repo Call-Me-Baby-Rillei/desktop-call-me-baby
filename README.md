@@ -25,9 +25,30 @@ Use e-mail ou usuário e senha. A opção de manter a sessão salva somente o co
 4. Clique em Assistir no site. Ao parar, o anúncio deve permanecer e a publicação sair. Encerre o anúncio. Inverta os papéis e compartilhe uma aba do navegador com som. Assista no desktop, alterne o áudio da transmissão e feche o player. A voz continua.
 5. Saia da sala e entre novamente. Não deve haver seleção nem anúncio restaurados. Para revogar a sessão use Sair da conta.
 
+## Métricas
+
+Cada chamada grava um CSV no próprio computador, com uma linha a cada 2 segundos. Nada é enviado pela rede. O arquivo não contém nomes, contas ou títulos de janela. O app mantém as 20 chamadas mais recentes. Use **Abrir métricas** durante a chamada para abrir a pasta:
+
+- Windows: `%LOCALAPPDATA%\cloud.rillei.callmebaby\logs\metricas`
+- macOS: `~/Library/Logs/cloud.rillei.callmebaby/metricas`
+
+| Colunas | Significado |
+| --- | --- |
+| `transmissao`, `assistindo` | Estado no momento: `nenhuma`, `anunciada` (sem público) ou `ativa`; 1 se há player aberto |
+| `cpu_app_pct`, `cpu_total_pct` | Uso em % da máquina inteira, não de um núcleo |
+| `ram_app_mb` | Soma do app e de seus processos filhos. Páginas compartilhadas contam mais de uma vez |
+| `envio_encoder`, `envio_hardware` | Encoder em uso e se o WebRTC o declara eficiente em energia. `OpenH264` codifica na CPU |
+| `captura_ms`, `conversao_ms`, `codificacao_ms` | Tempo médio por quadro. A conversão inclui a redução para 720p |
+| `captura_fps`, `envio_fps` | Quadros convertidos e quadros codificados por segundo |
+| `envio_limitacao` | O que reduz a qualidade: `nenhuma`, `cpu`, `rede` ou `outra` |
+| `apresentacao_ms` | Tempo médio para converter e desenhar cada quadro recebido |
+
+No macOS, os processos do WebView não são filhos do app e ficam fora da soma. O CSV não mede FPS do jogo nem uso de GPU. Registre ambos com uma ferramenta externa, como o CapFrameX ou o PresentMon, e cruze pela coluna `hora`.
+
 ## Gerar o aplicativo
 
-- Windows x64, a partir do Windows: `npm run tauri -- build --bundles nsis`. Saída em `src-tauri/target/release/bundle/nsis/`. Se desktop for publicado como repositório independente, o workflow manual Windows x64 também gera um artefato para download sem criar uma release.
+
+- Windows x64, a partir do Windows: `npm run tauri -- build --bundles nsis`. Saída em `src-tauri/target/release/bundle/nsis/`. O workflow Windows x64 roda a cada push na main, ou manualmente, e gera o artefato Call-Me-Baby-Windows-x64 para download sem criar uma release.
 - Mac Apple Silicon: `npm run tauri -- build --bundles app`. Saída em `src-tauri/target/release/bundle/macos/Call Me Baby.app`.
 
 Os builds de teste não incluem assinatura de distribuição ou atualizador. Não há instalador Windows verificado nesta etapa.

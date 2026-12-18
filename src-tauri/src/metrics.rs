@@ -1,0 +1,481 @@
+//! Desempenho da chamada em CSV, uma linha a cada 2 s. Nunca inclui nomes, contas ou títulos de janela.
+use livekit::{prelude::*, webrtc::stats::RtcStats};
+use serde::Serialize;
+use std::{
+    fs::{self, File},
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
+};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use tauri::{Emitter, Manager};
+use tokio::{sync::mpsc, time::timeout};
+
+pub const INTERVAL: Duration = Duration::from_secs(2);
+const KEEP: usize = 20;
+const HEADER: &str = "hora,segundos,versao,sistema,processador,transmissao,assistindo,\
+cpu_app_pct,ram_app_mb,cpu_total_pct,\
+envio_encoder,envio_hardware,envio_largura,envio_altura,captura_fps,captura_ms,conversao_ms,\
+envio_fps,codificacao_ms,envio_kbps,envio_limitacao,envio_perda_pct,envio_rtt_ms,\
+recepcao_decoder,recepcao_hardware,recepcao_largura,recepcao_altura,recepcao_fps,\
+decodificacao_ms,recepcao_kbps,recepcao_descartados,apresentacao_fps,apresentacao_ms";
+
+/// Totais acumulados nas threads de mídia. `grab` é a captura e `work` a conversão ou apresentação.
+#[derive(Default)]
+pub struct Counters {
+    frames: AtomicU64,
+    grab: AtomicU64,
+    work: AtomicU64,
+}
+impl Counters {
+    pub fn frame(&self, work: Duration) {
+        self.frames.fetch_add(1, Relaxed);
+        self.work.fetch_add(work.as_micros() as u64, Relaxed);
+    }
+    pub fn grab(&self, time: Duration) {
+        self.grab.fetch_add(time.as_micros() as u64, Relaxed);
+    }
+    fn totals(&self) -> [f64; 3] {
+        [&self.frames, &self.grab, &self.work].map(|v| v.load(Relaxed) as f64)
+    }
+}
+
+pub struct Sample {
+    pub announced: bool,
+    pub upload: Option<(LocalVideoTrack, Arc<Counters>)>,
+    pub player: Option<(RemoteVideoTrack, Arc<Counters>)>,
+}
+
+/// Uma direção do vídeo. Valores por quadro ficam vazios quando o intervalo não teve quadros.
+#[derive(Default, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Video {
+    codec: String,
+    hardware: bool,
+    width: u32,
+    height: u32,
+    fps: Option<f64>,
+    codec_ms: Option<f64>,
+    kbps: Option<f64>,
+    local_fps: Option<f64>,
+    grab_ms: Option<f64>,
+    work_ms: Option<f64>,
+    limitation: &'static str,
+    loss_pct: Option<f64>,
+    rtt_ms: Option<f64>,
+    dropped: u32,
+}
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Report {
+    cpu: Option<f64>,
+    ram_mb: Option<f64>,
+    system_cpu: Option<f64>,
+    upload: Option<Video>,
+    player: Option<Video>,
+    saving: bool,
+}
+
+/// Totais anteriores de uma faixa. Uma faixa nova recomeça a contagem.
+#[derive(Default)]
+struct Previous(Option<(String, Instant, [f64; 6])>);
+impl Previous {
+    /// `now`: quadros do codec, segundos no codec, bytes, quadros locais, µs de captura, µs de trabalho.
+    fn apply(&mut self, id: String, at: Instant, now: [f64; 6], video: &mut Video) {
+        if let Some((old, then, before)) = &self.0
+            && *old == id
+        {
+            let secs = at.duration_since(*then).as_secs_f64();
+            let d: [f64; 6] = std::array::from_fn(|i| (now[i] - before[i]).max(0.));
+            let per = |total: f64, count: f64| (count > 0.).then(|| total / count);
+            video.fps = per(d[0], secs);
+            video.codec_ms = per(d[1] * 1000., d[0]);
+            video.kbps = per(d[2] * 8. / 1000., secs);
+            video.local_fps = per(d[3], secs);
+            video.grab_ms = per(d[4] / 1000., d[3]);
+            video.work_ms = per(d[5] / 1000., d[3]);
+        }
+        self.0 = Some((id, at, now));
+    }
+}
+
+async fn sent(
+    track: &LocalVideoTrack,
+    counters: &Counters,
+    previous: &mut Previous,
+) -> Option<Video> {
+    let stats = timeout(Duration::from_secs(1), track.get_stats())
+        .await
+        .ok()?
+        .ok()?;
+    let mut video = Video::default();
+    let mut found = false;
+    for stat in stats {
+        match stat {
+            RtcStats::OutboundRtp(r) if r.stream.kind == "video" => {
+                use livekit::webrtc::stats::QualityLimitationReason::*;
+                let o = r.outbound;
+                let [frames, grab, work] = counters.totals();
+                video.codec = o.encoder_implementation;
+                video.hardware = o.power_efficient_encoder;
+                (video.width, video.height) = (o.frame_width, o.frame_height);
+                video.limitation = match o.quality_limitation_reason {
+                    None => "nenhuma",
+                    Cpu => "cpu",
+                    Bandwidth => "rede",
+                    Other => "outra",
+                };
+                previous.apply(
+                    track.sid().to_string(),
+                    Instant::now(),
+                    [
+                        o.frames_encoded as f64,
+                        o.total_encode_time,
+                        r.sent.bytes_sent as f64,
+                        frames,
+                        grab,
+                        work,
+                    ],
+                    &mut video,
+                );
+                found = true;
+            }
+            RtcStats::RemoteInboundRtp(r) if r.stream.kind == "video" => {
+                video.loss_pct = Some(r.remote_inbound.fraction_lost * 100.);
+                video.rtt_ms = Some(r.remote_inbound.round_trip_time * 1000.);
+            }
+            _ => {}
+        }
+    }
+    found.then_some(video)
+}
+async fn received(
+    track: &RemoteVideoTrack,
+    counters: &Counters,
+    previous: &mut Previous,
+) -> Option<Video> {
+    let stats = timeout(Duration::from_secs(1), track.get_stats())
+        .await
+        .ok()?
+        .ok()?;
+    stats.into_iter().find_map(|stat| {
+        let RtcStats::InboundRtp(r) = stat else {
+            return None;
+        };
+        if r.stream.kind != "video" {
+            return None;
+        }
+        let i = r.inbound;
+        let [frames, grab, work] = counters.totals();
+        let mut video = Video {
+            codec: i.decoder_implementation,
+            hardware: i.power_efficient_decoder,
+            width: i.frame_width,
+            height: i.frame_height,
+            dropped: i.frames_dropped,
+            ..Default::default()
+        };
+        previous.apply(
+            track.sid().to_string(),
+            Instant::now(),
+            [
+                i.frames_decoded as f64,
+                i.total_decode_time,
+                i.bytes_received as f64,
+                frames,
+                grab,
+                work,
+            ],
+            &mut video,
+        );
+        Some(video)
+    })
+}
+
+/// CPU (% da máquina inteira) e RAM do app com seus processos filhos, incluindo o WebView2.
+struct Usage {
+    system: System,
+    root: Pid,
+}
+impl Usage {
+    fn new() -> Option<Self> {
+        let mut usage = Self {
+            system: System::new().ok()?,
+            root: Pid::from_u32(std::process::id()),
+        };
+        usage.system.refresh_cpu_all();
+        usage.read();
+        Some(usage)
+    }
+    fn read(&mut self) -> (f64, f64, f64) {
+        self.system.refresh_cpu_usage();
+        self.system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_cpu().with_memory(),
+        );
+        let processes = self.system.processes();
+        let ours = |mut pid: Pid| {
+            // Limite contra ciclos: o Windows reutiliza PIDs de pais encerrados.
+            for _ in 0..16 {
+                if pid == self.root {
+                    return true;
+                }
+                match processes.get(&pid).and_then(|p| p.parent()) {
+                    Some(parent) => pid = parent,
+                    None => return false,
+                }
+            }
+            false
+        };
+        let (mut cpu, mut ram) = (0., 0.);
+        for (pid, process) in processes {
+            if ours(*pid) {
+                cpu += process.cpu_usage() as f64;
+                ram += process.memory() as f64;
+            }
+        }
+        (
+            cpu / self.system.cpus().len().max(1) as f64,
+            ram / 1_048_576.,
+            self.system.global_cpu_usage() as f64,
+        )
+    }
+}
+
+fn text(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+fn number(value: Option<f64>) -> String {
+    value.map_or(String::new(), |v| format!("{v:.2}"))
+}
+fn row(prefix: &[String], report: &Report) -> String {
+    let mut cells = prefix.to_vec();
+    cells.extend([report.cpu, report.ram_mb, report.system_cpu].map(number));
+    match &report.upload {
+        Some(v) => cells.extend([
+            text(&v.codec),
+            (v.hardware as u8).to_string(),
+            v.width.to_string(),
+            v.height.to_string(),
+            number(v.local_fps),
+            number(v.grab_ms),
+            number(v.work_ms),
+            number(v.fps),
+            number(v.codec_ms),
+            number(v.kbps),
+            v.limitation.into(),
+            number(v.loss_pct),
+            number(v.rtt_ms),
+        ]),
+        None => cells.extend(vec![String::new(); 13]),
+    }
+    match &report.player {
+        Some(v) => cells.extend([
+            text(&v.codec),
+            (v.hardware as u8).to_string(),
+            v.width.to_string(),
+            v.height.to_string(),
+            number(v.fps),
+            number(v.codec_ms),
+            number(v.kbps),
+            v.dropped.to_string(),
+            number(v.local_fps),
+            number(v.work_ms),
+        ]),
+        None => cells.extend(vec![String::new(); 10]),
+    }
+    cells.join(",")
+}
+
+fn folder(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_log_dir()
+        .map_err(|_| "Pasta de métricas indisponível.")?
+        .join("metricas");
+    fs::create_dir_all(&dir).map_err(|_| "Não foi possível criar a pasta de métricas.")?;
+    Ok(dir)
+}
+fn create(dir: &Path) -> Option<File> {
+    let mut old: Vec<_> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("chamada-") && n.ends_with(".csv"))
+        })
+        .collect();
+    // O nome começa pela data, então a ordem alfabética é a cronológica.
+    old.sort();
+    for path in old.iter().take((old.len() + 1).saturating_sub(KEEP)) {
+        let _ = fs::remove_file(path);
+    }
+    let name = chrono::Local::now().format("chamada-%Y-%m-%d-%H%M%S.csv");
+    let mut file = File::create(dir.join(name.to_string())).ok()?;
+    writeln!(file, "{HEADER}").ok()?;
+    Some(file)
+}
+
+/// Registra até o remetente ser descartado. Roda fora do laço da chamada para não atrasar a voz.
+pub fn start(app: tauri::AppHandle) -> mpsc::Sender<Sample> {
+    let (tx, mut rx) = mpsc::channel::<Sample>(1);
+    tokio::spawn(async move {
+        let mut file = folder(&app).ok().and_then(|dir| create(&dir));
+        let mut usage = tokio::task::block_in_place(Usage::new);
+        let machine = [
+            env!("CARGO_PKG_VERSION").to_string(),
+            text(&System::long_os_version().unwrap_or_default()),
+            text(
+                usage
+                    .as_ref()
+                    .and_then(|u| u.system.cpus().first())
+                    .map_or("", |c| c.brand())
+                    .trim(),
+            ),
+        ];
+        let started = Instant::now();
+        let (mut up, mut down) = (Previous::default(), Previous::default());
+        while let Some(sample) = rx.recv().await {
+            let upload = match &sample.upload {
+                Some((track, counters)) => sent(track, counters, &mut up).await,
+                None => None,
+            };
+            let player = match &sample.player {
+                Some((track, counters)) => received(track, counters, &mut down).await,
+                None => None,
+            };
+            let used = usage
+                .as_mut()
+                .map(|u| tokio::task::block_in_place(|| u.read()));
+            let mut report = Report {
+                cpu: used.map(|u| u.0),
+                ram_mb: used.map(|u| u.1),
+                system_cpu: used.map(|u| u.2),
+                upload,
+                player,
+                saving: false,
+            };
+            let mut prefix = vec![
+                chrono::Local::now()
+                    .format("%Y-%m-%dT%H:%M:%S%.3f%:z")
+                    .to_string(),
+                format!("{:.1}", started.elapsed().as_secs_f64()),
+            ];
+            prefix.extend(machine.clone());
+            prefix.extend([
+                match (&sample.upload, sample.announced) {
+                    (Some(_), _) => "ativa",
+                    (None, true) => "anunciada",
+                    (None, false) => "nenhuma",
+                }
+                .into(),
+                (sample.player.is_some() as u8).to_string(),
+            ]);
+            if let Some(out) = &mut file
+                && writeln!(out, "{}", row(&prefix, &report)).is_err()
+            {
+                file = None;
+            }
+            report.saving = file.is_some();
+            let _ = app.emit_to("main", "metrics", report);
+        }
+    });
+    tx
+}
+
+#[tauri::command]
+pub fn open_metrics(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = folder(&app)?;
+    let program = if cfg!(windows) { "explorer" } else { "open" };
+    std::process::Command::new(program)
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "Não foi possível abrir a pasta de métricas.".into())
+}
+
+#[cfg(all(test, feature = "local"))]
+pub async fn check_sent(track: &LocalVideoTrack) {
+    let (counters, mut previous) = (Counters::default(), Previous::default());
+    sent(track, &counters, &mut previous).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let video = sent(track, &counters, &mut previous).await.unwrap();
+    println!(
+        "Métricas do envio: {} {}x{} fps={:?} ms={:?} kbps={:?}",
+        video.codec, video.width, video.height, video.fps, video.codec_ms, video.kbps
+    );
+    assert!(!video.codec.is_empty() && video.fps.unwrap() > 0. && video.codec_ms.is_some());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rates() {
+        let (mut p, t) = (Previous::default(), Instant::now());
+        let mut v = Video::default();
+        p.apply("a".into(), t, [10., 0.1, 1000., 10., 0., 0.], &mut v);
+        assert!(v.fps.is_none());
+        let next = [70., 0.4, 251_000., 70., 120_000., 60_000.];
+        p.apply("a".into(), t + INTERVAL, next, &mut v);
+        let close = |a: Option<f64>, b: f64| assert!((a.unwrap() - b).abs() < 1e-6);
+        close(v.fps, 30.);
+        close(v.codec_ms, 5.);
+        close(v.kbps, 1000.);
+        close(v.grab_ms, 2.);
+        close(v.work_ms, 1.);
+        // Sem quadros não há tempo por quadro, e uma faixa nova não herda os totais.
+        p.apply("a".into(), t + INTERVAL * 2, next, &mut v);
+        assert_eq!(v.fps, Some(0.));
+        assert!(v.codec_ms.is_none());
+        let mut fresh = Video::default();
+        p.apply("b".into(), t + INTERVAL * 3, next, &mut fresh);
+        assert!(fresh.fps.is_none());
+    }
+    #[test]
+    fn columns() {
+        let prefix = vec!["x".to_string(); 7];
+        let mut report = Report {
+            cpu: Some(1.),
+            ram_mb: Some(2.),
+            system_cpu: None,
+            upload: None,
+            player: None,
+            saving: true,
+        };
+        let count = |s: &str| s.matches(',').count();
+        assert_eq!(count(&row(&prefix, &report)), count(HEADER));
+        report.upload = Some(Video::default());
+        report.player = Some(Video::default());
+        assert_eq!(count(&row(&prefix, &report)), count(HEADER));
+        assert_eq!(text("a, \"b\""), "\"a, \"\"b\"\"\"");
+    }
+    #[test]
+    fn rotation() {
+        let dir = std::env::temp_dir().join(format!("cmb-metricas-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..25 {
+            fs::write(dir.join(format!("chamada-2000-01-01-0000{i:02}.csv")), "").unwrap();
+        }
+        fs::write(dir.join("outro.csv"), "").unwrap();
+        assert!(create(&dir).is_some());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), KEEP + 1);
+        assert!(!dir.join("chamada-2000-01-01-000000.csv").exists());
+        assert!(dir.join("chamada-2000-01-01-000024.csv").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn own_process() {
+        let mut usage = Usage::new().unwrap();
+        let (cpu, ram, _) = usage.read();
+        assert!(ram > 1. && cpu >= 0.);
+    }
+}

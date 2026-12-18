@@ -13,6 +13,7 @@ import {
   Phone,
   PhoneOff,
   LogOut,
+  Gauge,
   Play,
   Volume2,
   VolumeX,
@@ -42,9 +43,33 @@ type Channel = {
   speaking: string[];
   notice: string;
 };
+type Video = {
+  codec: string;
+  hardware: boolean;
+  fps: number | null;
+  codecMs: number | null;
+};
+type Metrics = {
+  cpu: number | null;
+  ramMb: number | null;
+  upload: Video | null;
+  player: Video | null;
+  saving: boolean;
+};
+const show = (n: number | null, digits = 0) =>
+  n === null
+    ? "–"
+    : n.toLocaleString("pt-BR", {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      });
+const describe = (label: string, v: Video | null) =>
+  v &&
+  `${label}: ${v.codec || "iniciando"}${v.hardware ? " (hardware)" : ""}, ${show(v.fps)} fps, ${show(v.codecMs, 1)} ms por quadro`;
 function App() {
   const [user, setUser] = useState<Account | null>();
   const [channel, setChannel] = useState<Channel>();
+  const [metrics, setMetrics] = useState<Metrics>();
   const [joining, setJoining] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -62,9 +87,11 @@ function App() {
     };
     window.addEventListener("pagehide", stop);
     const ready = listen<Channel>("channel", (e) => setChannel(e.payload));
+    const measured = listen<Metrics>("metrics", (e) => setMetrics(e.payload));
     return () => {
       window.removeEventListener("pagehide", stop);
       ready.then((off) => off());
+      measured.then((off) => off());
     };
   }, []);
   async function login(e: React.FormEvent<HTMLFormElement>) {
@@ -95,6 +122,7 @@ function App() {
       setError(String(e));
     } finally {
       setChannel(undefined);
+      setMetrics(undefined);
       setJoining(false);
       setSources(undefined);
     }
@@ -342,6 +370,28 @@ function App() {
                 </button>
               )}
             </section>
+          </div>
+          <div className="metrics">
+            <span>
+              {metrics
+                ? [
+                    `App: ${show(metrics.cpu, 1)}% de CPU, ${show(metrics.ramMb)} MB`,
+                    describe("Envio", metrics.upload),
+                    describe("Recepção", metrics.player),
+                    !metrics.saving && "Não foi possível salvar as métricas",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                : "Medindo desempenho…"}
+            </span>
+            <button
+              onClick={() =>
+                invoke("open_metrics").catch((e) => setError(String(e)))
+              }
+            >
+              <Gauge />
+              Abrir métricas
+            </button>
           </div>
           <footer>
             <button

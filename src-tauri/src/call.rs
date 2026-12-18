@@ -1,7 +1,7 @@
 use crate::{
     Action,
     auth::{self, Socket},
-    video,
+    metrics, video,
 };
 use futures_util::{SinkExt, StreamExt};
 use livekit::prelude::*;
@@ -212,6 +212,8 @@ pub async fn run(
         let mut deadline = None;
         let mut timer = tokio::time::interval(Duration::from_millis(500));
         let mut notice = String::new();
+        let recorder = metrics::start(app.clone());
+        let mut sampled = Instant::now();
         loop {
             let me = state.me()?;
             if me.revision >= choice.revision && me.watching != choice.stream {
@@ -307,6 +309,15 @@ pub async fn run(
                         if deadline.is_some_and(|d| Instant::now() >= d) {
                             notice = "Sem imagem em 10 segundos.".into();
                             break Some(Action::Watch {stream:String::new()})
+                        }
+                        if sampled.elapsed() >= metrics::INTERVAL {
+                            sampled = Instant::now();
+                            // Descarta a amostra se a anterior ainda não terminou.
+                            let _ = recorder.try_send(metrics::Sample {
+                                announced: !me.stream.is_empty(),
+                                upload: upload.as_ref().map(|u| u.metrics()),
+                                player: player.as_ref().map(|p| p.metrics()),
+                            });
                         }
                         if let Some(up) = upload.as_mut()
                             && me.tracks.video.is_empty() && up.ready().await {
@@ -544,6 +555,11 @@ mod tests {
                         }
                         send(&mut ws,json!({"type":"share.ready","generation":me.generation,"streamId":me.stream,"trackIds":{"video":up.sid.to_string()}})).await.unwrap();
                         upload = Some(up);
+                    }
+                    if viewer.playing && !played {
+                        tokio::time::sleep(Duration::from_millis(600)).await;
+                        let (track, _) = upload.as_ref().unwrap().metrics();
+                        metrics::check_sent(&track).await;
                     }
                     played |= viewer.playing;
                 } else if played {

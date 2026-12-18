@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod auth;
 mod call;
+mod metrics;
 mod video;
 
 use std::sync::Mutex;
@@ -94,6 +95,7 @@ fn main() {
             auth::restore,
             auth::logout,
             video::windows,
+            metrics::open_metrics,
             join,
             leave,
             command

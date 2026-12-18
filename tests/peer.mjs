@@ -33,6 +33,15 @@ async function join(name) {
         window.pcs.push(this);
       }
     };
+    // O microfone simulado do Chrome pode travar conforme o áudio do sistema.
+    navigator.mediaDevices.getUserMedia = async () => {
+      const ac = new AudioContext();
+      const dest = ac.createMediaStreamDestination();
+      const osc = ac.createOscillator();
+      osc.connect(dest);
+      osc.start();
+      return dest.stream;
+    };
     navigator.mediaDevices.getDisplayMedia = async ({ audio }) => {
       const canvas = document.createElement("canvas");
       canvas.width = 1280;

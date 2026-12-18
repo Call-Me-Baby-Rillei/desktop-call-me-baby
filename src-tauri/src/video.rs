@@ -1,4 +1,4 @@
-use crate::Action;
+use crate::{Action, metrics::Counters};
 use futures_util::StreamExt;
 use livekit::{
     options::{VideoCodec, VideoEncoding},
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -62,8 +62,12 @@ pub struct Upload {
     attempts: u8,
     next_check: tokio::time::Instant,
     active: Arc<AtomicBool>,
+    counters: Arc<Counters>,
 }
 impl Upload {
+    pub fn metrics(&self) -> (LocalVideoTrack, Arc<Counters>) {
+        (self.track.clone(), self.counters.clone())
+    }
     // publish_track resolves before the SFU necessarily sees the first RTP packet.
     // Never announce a SID until the encoder has produced a real outbound stream.
     pub async fn ready(&mut self) -> bool {
@@ -121,6 +125,7 @@ pub async fn publish(
         .await
         .map_err(|_| "Não foi possível publicar a janela.")?;
     let active = Arc::new(AtomicBool::new(true));
+    let counters = Arc::new(Counters::default());
     let upload = Upload {
         generation,
         sid: published.sid(),
@@ -128,6 +133,7 @@ pub async fn publish(
         attempts: 0,
         next_check: tokio::time::Instant::now() + Duration::from_millis(200),
         active: active.clone(),
+        counters: counters.clone(),
     };
     #[cfg(test)]
     if source.id == "test-pattern" {
@@ -153,6 +159,10 @@ pub async fn publish(
                 .find(|w| w.id().to_string() == source.id && w.title() == source.title)?;
             let (tx, rx) = std::sync::mpsc::channel();
             let enabled = active.clone();
+            let converted = counters.clone();
+            // O callback roda dentro de capture_frame. Seu tempo é descontado da captura.
+            let inside = Arc::new(AtomicU64::new(0));
+            let callback = inside.clone();
             cap.start_capture(Some(selected), move |frame| {
                 if !enabled.load(Ordering::Acquire) {
                     return;
@@ -170,6 +180,7 @@ pub async fn publish(
                 {
                     return;
                 }
+                let began = std::time::Instant::now();
                 let mut pixels = I420Buffer::new(w as u32, h as u32);
                 let (sy, su, sv) = pixels.strides();
                 let (y, u, v) = pixels.data_mut();
@@ -178,15 +189,19 @@ pub async fn publish(
                 if (dw, dh) != (w as u32, h as u32) {
                     pixels = pixels.scale(dw as i32, dh as i32)
                 }
+                converted.frame(began.elapsed());
                 if enabled.load(Ordering::Acquire) {
                     video.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, pixels));
                     let _ = tx.send(true);
                 }
+                callback.store(began.elapsed().as_micros() as u64, Ordering::Relaxed);
             });
             let mut last = std::time::Instant::now();
             while active.load(Ordering::Acquire) {
                 let start = std::time::Instant::now();
                 cap.capture_frame();
+                let used = Duration::from_micros(inside.swap(0, Ordering::Relaxed));
+                counters.grab(start.elapsed().saturating_sub(used));
                 for ok in rx.try_iter() {
                     if !ok {
                         return None;
@@ -213,6 +228,13 @@ thread_local! {static VIEW:std::cell::RefCell<Option<(String,Surface)>>=const{st
 pub struct Player {
     task: tokio::task::JoinHandle<()>,
     window: tauri::Window,
+    track: RemoteVideoTrack,
+    counters: Arc<Counters>,
+}
+impl Player {
+    pub fn metrics(&self) -> (RemoteVideoTrack, Arc<Counters>) {
+        (self.track.clone(), self.counters.clone())
+    }
 }
 impl Drop for Player {
     fn drop(&mut self) {
@@ -247,11 +269,15 @@ pub fn play(
         }
     });
     let win = window.clone();
+    let counters = Arc::new(Counters::default());
+    let drawn_frames = counters.clone();
+    let rtc = track.rtc_track();
     let task = tokio::spawn(async move {
-        let mut frames = NativeVideoStream::new(track.rtc_track());
+        let mut frames = NativeVideoStream::new(rtc);
         let mut first = true;
         let mut rgb = Vec::new();
         while let Some(frame) = frames.next().await {
+            let began = std::time::Instant::now();
             let Ok(size) = win.inner_size() else { break };
             if size.width < 2 || size.height < 2 {
                 continue;
@@ -317,6 +343,7 @@ pub fn play(
                 break;
             };
             rgb = buffer;
+            drawn_frames.frame(began.elapsed());
             if first {
                 let _ = actions.send(Action::Frame(rev)).await;
                 first = false;
@@ -324,7 +351,12 @@ pub fn play(
         }
         let _ = actions.send(Action::Closed(rev)).await;
     });
-    Ok(Player { window, task })
+    Ok(Player {
+        window,
+        task,
+        track,
+        counters,
+    })
 }
 
 #[test]
