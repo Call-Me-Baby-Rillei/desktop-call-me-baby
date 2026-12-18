@@ -13,6 +13,7 @@ import {
   Phone,
   PhoneOff,
   LogOut,
+  Download,
   Gauge,
   Play,
   Volume2,
@@ -76,6 +77,8 @@ function App() {
   const [error, setError] = useState("");
   const [sources, setSources] = useState<Source[]>();
   const [chosen, setChosen] = useState("");
+  const [update, setUpdate] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
   const [quality, setQuality] = useState("720p");
   useEffect(() => {
     invoke<Account | null>("restore")
@@ -96,6 +99,20 @@ function App() {
       measured.then((off) => off());
     };
   }, []);
+  useEffect(() => {
+    if (joining) return;
+    invoke<string | null>("check_update").then(setUpdate).catch(console.warn);
+  }, [joining]);
+  async function install() {
+    setUpdating(true);
+    setError("");
+    try {
+      await invoke("install_update");
+    } catch (e) {
+      setError(String(e));
+      setUpdating(false);
+    }
+  }
   async function login(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
@@ -180,6 +197,19 @@ function App() {
           </div>
         )}
       </header>
+      {update && !joining && (
+        <div className="update" role="status">
+          <span>
+            {updating
+              ? `Baixando a versão ${update}. O aplicativo vai reabrir sozinho.`
+              : `Versão ${update} disponível.`}
+          </span>
+          <button className="primary" disabled={updating} onClick={install}>
+            <Download />
+            {updating ? "Atualizando…" : "Atualizar"}
+          </button>
+        </div>
+      )}
       {(error || channel?.notice) && (
         <p role="alert">{error || channel?.notice}</p>
       )}
@@ -226,7 +256,11 @@ function App() {
           {joining ? (
             <button onClick={() => invoke("leave")}>Cancelar</button>
           ) : (
-            <button className="primary" onClick={join}>
+            <button
+              className="primary"
+              disabled={updating}
+              onClick={join}
+            >
               <Phone />
               Entrar na sala
             </button>

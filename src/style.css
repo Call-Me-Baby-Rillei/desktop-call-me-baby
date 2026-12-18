@@ -31,6 +31,7 @@ article,
 .connected,
 .buttons,
 .metrics,
+.update,
 .wave {
   display: flex;
   align-items: center;
@@ -39,6 +40,7 @@ article,
 header,
 .heading,
 .metrics,
+.update,
 article {
   justify-content: space-between;
 }
@@ -236,4 +238,10 @@ b {
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   color: #b9b2bf;
+}
+.update {
+  margin-bottom: 24px;
+  padding: 12px 16px;
+  border: 1px solid #ff987f55;
+  border-radius: 14px;
 }

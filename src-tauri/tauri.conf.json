@@ -30,6 +30,16 @@
       ]
     }
   },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/Call-Me-Baby-Rillei/desktop-call-me-baby/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBCN0I5NDZCNkE3NEUwOUUKUldTZTRIUnFhNVI3QzdxYTlVV2hzd0l6ZFhBcEFjdzdjU084ZHZ6R0FEektGMnZzRWxOTHhaRmkK",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": ["nsis", "app"],

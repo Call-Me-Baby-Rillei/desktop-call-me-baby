@@ -449,7 +449,7 @@ pub fn start(app: tauri::AppHandle) -> mpsc::Sender<Sample> {
         let mut file = folder(&app).ok().and_then(|dir| create(&dir));
         let mut usage = tokio::task::block_in_place(Usage::new);
         let machine = [
-            env!("CARGO_PKG_VERSION").to_string(),
+            app.package_info().version.to_string(),
             text(&System::long_os_version().unwrap_or_default()),
             text(
                 usage

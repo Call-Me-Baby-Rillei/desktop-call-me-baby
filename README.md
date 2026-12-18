@@ -50,10 +50,22 @@ No macOS, os processos do WebView não são filhos do app e ficam fora da soma. 
 ## Gerar o aplicativo
 
 
-- Windows x64, a partir do Windows: `npm run tauri -- build --bundles nsis`. Saída em `src-tauri/target/release/bundle/nsis/`. O workflow Windows x64 roda somente quando iniciado em Actions → Windows x64 → Run workflow, e gera o artefato Call-Me-Baby-Windows-x64 para download sem criar uma release.
+- Windows x64, a partir do Windows: `npm run tauri -- build --bundles nsis`. Saída em `src-tauri/target/release/bundle/nsis/`. Para publicar uma versão, veja Publicar atualização.
 - Mac Apple Silicon: `npm run tauri -- build --bundles app`. Saída em `src-tauri/target/release/bundle/macos/Call Me Baby.app`.
 
-Os builds de teste não incluem assinatura de distribuição ou atualizador. Não há instalador Windows verificado nesta etapa.
+Os builds locais não são assinados e não publicam atualização. O instalador não tem certificado Authenticode, então o SmartScreen pode exibir um aviso.
+
+## Publicar atualização
+
+O app procura uma versão nova ao abrir e ao sair da sala. A pessoa clica em **Atualizar** e ele baixa, confere a assinatura, instala e reabre. Nunca atualiza durante uma chamada. Só há atualização para Windows x64.
+
+1. Em Actions → Windows x64, clique em **Run workflow**. A versão é 0.1.N, em que N é o número da execução.
+2. O workflow cria um **rascunho** em Releases. Ninguém recebe nada ainda. Baixe o instalador do rascunho e teste.
+3. Se estiver bom, edite o rascunho e clique em **Publish release**. Os apps instalados passam a oferecer essa versão. Se não estiver, apague o rascunho.
+
+O repositório precisa ser público para os apps baixarem a release. O instalador mais recente fica em `https://github.com/Call-Me-Baby-Rillei/desktop-call-me-baby/releases/latest/download/Call-Me-Baby-Setup.exe`.
+
+A chave privada que assina as atualizações fica fora do repositório e no secret `TAURI_SIGNING_PRIVATE_KEY`. Guarde uma cópia segura. Sem ela, os apps já instalados não aceitam novas versões. Quem a obtiver pode assinar um instalador falso.
 
 ## Limites do protótipo
 
@@ -65,6 +77,7 @@ Os builds de teste não incluem assinatura de distribuição ou atualizador. Nã
 ## Validação
 
 ```sh
+TAURI_SIGNING_PRIVATE_KEY_PATH=~/.tauri/callmebaby.key bash tests/update.sh
 npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --features local -- -D warnings

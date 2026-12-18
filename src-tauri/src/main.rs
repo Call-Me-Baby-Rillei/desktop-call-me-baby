@@ -2,6 +2,7 @@
 mod auth;
 mod call;
 mod metrics;
+mod update;
 mod video;
 
 use std::sync::Mutex;
@@ -36,6 +37,9 @@ struct Active {
 #[derive(Default)]
 struct Control(Mutex<Option<Active>>);
 impl Control {
+    fn busy(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
     fn stop(&self) {
         if let Some(a) = self.0.lock().unwrap().as_mut()
             && let Some(stop) = a.stop.take()
@@ -84,6 +88,7 @@ fn command(control: State<Control>, action: Action) -> Result<(), String> {
 }
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(auth::Auth::default())
         .manage(Control::default())
         .on_window_event(|w, e| {
@@ -97,6 +102,8 @@ fn main() {
             auth::logout,
             video::windows,
             metrics::open_metrics,
+            update::check_update,
+            update::install_update,
             join,
             leave,
             command
