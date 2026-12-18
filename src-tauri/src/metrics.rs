@@ -229,7 +229,8 @@ mod native {
                 size,
             );
             CloseHandle(handle);
-            (ok != 0).then_some(info.PrivateWorkingSetSize as u64)
+            // Versões antigas aceitam a estrutura, mas deixam o campo novo zerado.
+            (ok != 0 && info.PrivateWorkingSetSize > 0).then_some(info.PrivateWorkingSetSize as u64)
         }
     }
     /// Tempo ocioso e tempo total somados em todos os núcleos.
@@ -602,7 +603,10 @@ mod tests {
         let mut usage = Usage::new().unwrap();
         std::thread::sleep(Duration::from_millis(250));
         let used = usage.read();
-        assert!(used.engine.ram_mb.unwrap() > 1. && used.engine.cpu >= 0.);
+        // O Windows pode não informar a memória privada. Nunca deve aparecer como zero.
+        assert!(used.engine.ram_mb.is_none_or(|ram| ram > 1.));
+        assert!(cfg!(windows) || used.engine.ram_mb.is_some());
+        assert!(used.engine.cpu >= 0.);
         assert!((0. ..=100.).contains(&used.system_cpu.unwrap()));
     }
 }

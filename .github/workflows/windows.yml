@@ -17,13 +17,15 @@ jobs:
           cache: npm
       - run: rustup default stable-x86_64-pc-windows-msvc
       # Guarda as dependências compiladas e o libwebrtc baixado, que fica em target/release/build.
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
             src-tauri/target
-          key: windows-${{ hashFiles('src-tauri/Cargo.lock', '.cargo/config.toml') }}
-          restore-keys: windows-
+          key: windows-${{ hashFiles('src-tauri/Cargo.lock', '.cargo/config.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            windows-${{ hashFiles('src-tauri/Cargo.lock', '.cargo/config.toml') }}-
+            windows-
       - run: npm ci
       # Em release para reaproveitar as dependências no instalador.
       - run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml
@@ -48,6 +50,14 @@ jobs:
           name: Call-Me-Baby-Windows-x64
           path: release
           if-no-files-found: error
+      # Também salva quando o build falha, para a próxima tentativa não recompilar tudo.
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: windows-${{ hashFiles('src-tauri/Cargo.lock', '.cargo/config.toml') }}-${{ github.run_id }}
   # Separado para que só este job possa escrever no repositório.
   draft:
     needs: installer
