@@ -312,6 +312,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "windows",
  "windows-sys 0.61.2",
 ]
 

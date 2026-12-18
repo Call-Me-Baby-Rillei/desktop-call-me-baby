@@ -69,7 +69,7 @@ A chave privada que assina as atualizações fica fora do repositório e no secr
 
 ## Limites do protótipo
 
-- Usa os dispositivos padrão e o módulo de áudio nativo do libwebrtc. Sem seletor de dispositivo ou ganho individual. Ensurdecer remove as assinaturas de áudio e mantém o estado do microfone.
+- Usa os dispositivos padrão e o módulo de áudio nativo do libwebrtc. Sem seletor de dispositivo ou ganho individual. No Windows, o app pede ao sistema que não reduza o volume dos outros programas durante a chamada. Ensurdecer remove as assinaturas de áudio e mantém o estado do microfone.
 - Captura somente janela, sem áudio local do jogo. Teto de 720p com 3,5 Mbps ou 1080p com 6 Mbps, sempre a 30 fps, camada única, preferência H.264. Conversão I420 e apresentação em framebuffer nativo usam CPU. Nenhum quadro atravessa a ponte JS. Aceleração de hardware, custo em jogo e 60 fps ainda precisam ser medidos.
 - Recebe uma tela por vez com som opcional. A política verifica dono, revisão, origem e SID. O primeiro quadro apresentado confirma reprodução. Sem imagem em 10 segundos a escolha é cancelada. O fechamento do player encerra a assinatura. Perder a conexão exige nova entrada.
 - A captura usa o DesktopCapturer do SDK. Teste janelas protegidas e jogos em tela cheia exclusiva antes de contar com a captura. Não há fallback automático para o monitor.

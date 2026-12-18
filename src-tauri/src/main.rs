@@ -1,6 +1,8 @@
 #![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 mod auth;
 mod call;
+#[cfg(windows)]
+mod ducking;
 mod metrics;
 mod update;
 mod video;

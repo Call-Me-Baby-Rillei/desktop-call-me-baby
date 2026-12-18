@@ -193,6 +193,9 @@ pub async fn run(
     mut rx: mpsc::Receiver<Action>,
     mut stopped: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<(), String> {
+    // Vale até o fim da chamada, depois que a sala fecha o áudio.
+    #[cfg(windows)]
+    let _ducking = crate::ducking::disable().await;
     let (mut ws, mut state, room, mut events) = tokio::select! {
     r=timeout(Duration::from_secs(14),open(cookie))=>r.map_err(|_|LOST)??,
     _=&mut stopped=>return Ok(())
