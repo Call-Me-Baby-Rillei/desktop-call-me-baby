@@ -36,9 +36,11 @@ Cada chamada grava um CSV no próprio computador, com uma linha a cada 2 segundo
 | --- | --- |
 | `transmissao`, `assistindo` | Estado no momento: `nenhuma`, `anunciada` (sem público) ou `ativa`; 1 se há player aberto |
 | `cpu_app_pct`, `cpu_total_pct` | Uso em % da máquina inteira, não de um núcleo |
-| `ram_app_mb` | Soma do app e de seus processos filhos. Páginas compartilhadas contam mais de uma vez |
+| `*_motor_*`, `*_interface_*` | Processo principal em Rust e processos filhos, que no Windows são os do WebView2. `*_app_*` é a soma |
+| `ram_*_mb` | No Windows, conjunto de trabalho privado, como no Gerenciador de Tarefas. Fica vazio antes do Windows 10 22H2. No macOS, memória residente |
+| `medicao_ms` | Custo de cada leitura de CPU e RAM |
 | `envio_encoder`, `envio_hardware` | Encoder em uso e se o WebRTC o declara eficiente em energia. `OpenH264` codifica na CPU |
-| `captura_ms`, `conversao_ms`, `codificacao_ms` | Tempo médio por quadro. A conversão inclui a redução para 720p |
+| `captura_ms`, `conversao_ms`, `codificacao_ms` | Tempo médio por quadro. A conversão inclui a redução para 720p ou 1080p |
 | `captura_fps`, `envio_fps` | Quadros convertidos e quadros codificados por segundo |
 | `envio_limitacao` | O que reduz a qualidade: `nenhuma`, `cpu`, `rede` ou `outra` |
 | `apresentacao_ms` | Tempo médio para converter e desenhar cada quadro recebido |
@@ -48,7 +50,7 @@ No macOS, os processos do WebView não são filhos do app e ficam fora da soma. 
 ## Gerar o aplicativo
 
 
-- Windows x64, a partir do Windows: `npm run tauri -- build --bundles nsis`. Saída em `src-tauri/target/release/bundle/nsis/`. O workflow Windows x64 roda a cada push na main, ou manualmente, e gera o artefato Call-Me-Baby-Windows-x64 para download sem criar uma release.
+- Windows x64, a partir do Windows: `npm run tauri -- build --bundles nsis`. Saída em `src-tauri/target/release/bundle/nsis/`. O workflow Windows x64 roda somente quando iniciado em Actions → Windows x64 → Run workflow, e gera o artefato Call-Me-Baby-Windows-x64 para download sem criar uma release.
 - Mac Apple Silicon: `npm run tauri -- build --bundles app`. Saída em `src-tauri/target/release/bundle/macos/Call Me Baby.app`.
 
 Os builds de teste não incluem assinatura de distribuição ou atualizador. Não há instalador Windows verificado nesta etapa.
@@ -56,7 +58,7 @@ Os builds de teste não incluem assinatura de distribuição ou atualizador. Nã
 ## Limites do protótipo
 
 - Usa os dispositivos padrão e o módulo de áudio nativo do libwebrtc. Sem seletor de dispositivo ou ganho individual. Ensurdecer remove as assinaturas de áudio e mantém o estado do microfone.
-- Captura somente janela, sem áudio local do jogo. Teto de 1280 × 720, 30 fps, 3,5 Mbps, camada única, preferência H.264. Conversão I420 e apresentação em framebuffer nativo usam CPU. Nenhum quadro atravessa a ponte JS. Aceleração de hardware, custo em jogo e 720p60 ainda precisam ser medidos.
+- Captura somente janela, sem áudio local do jogo. Teto de 720p com 3,5 Mbps ou 1080p com 6 Mbps, sempre a 30 fps, camada única, preferência H.264. Conversão I420 e apresentação em framebuffer nativo usam CPU. Nenhum quadro atravessa a ponte JS. Aceleração de hardware, custo em jogo e 60 fps ainda precisam ser medidos.
 - Recebe uma tela por vez com som opcional. A política verifica dono, revisão, origem e SID. O primeiro quadro apresentado confirma reprodução. Sem imagem em 10 segundos a escolha é cancelada. O fechamento do player encerra a assinatura. Perder a conexão exige nova entrada.
 - A captura usa o DesktopCapturer do SDK. Teste janelas protegidas e jogos em tela cheia exclusiva antes de contar com a captura. Não há fallback automático para o monitor.
 

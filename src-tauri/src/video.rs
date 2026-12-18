@@ -23,6 +23,29 @@ pub struct Source {
     pub id: String,
     pub title: String,
 }
+/// Altura máxima enviada. Janelas menores não são ampliadas.
+#[derive(Serialize, Deserialize, Clone, Copy, Default)]
+pub enum Quality {
+    #[default]
+    #[serde(rename = "720p")]
+    Hd,
+    #[serde(rename = "1080p")]
+    FullHd,
+}
+impl Quality {
+    fn size(self) -> (u32, u32) {
+        match self {
+            Self::Hd => (1280, 720),
+            Self::FullHd => (1920, 1080),
+        }
+    }
+    fn bitrate(self) -> u64 {
+        match self {
+            Self::Hd => 3_500_000,
+            Self::FullHd => 6_000_000,
+        }
+    }
+}
 fn capturer() -> Option<DesktopCapturer> {
     #[allow(unused_mut)]
     let mut opts = DesktopCapturerOptions::new(DesktopCaptureSourceType::Window);
@@ -97,16 +120,12 @@ impl Drop for Upload {
 pub async fn publish(
     room: &Room,
     source: Source,
+    quality: Quality,
     generation: u64,
     actions: mpsc::Sender<Action>,
 ) -> Result<Upload, String> {
-    let video = NativeVideoSource::new(
-        VideoResolution {
-            width: 1280,
-            height: 720,
-        },
-        true,
-    );
+    let (width, height) = quality.size();
+    let video = NativeVideoSource::new(VideoResolution { width, height }, true);
     let track =
         LocalVideoTrack::create_video_track("janela", RtcVideoSource::Native(video.clone()));
     let options = TrackPublishOptions {
@@ -114,9 +133,16 @@ pub async fn publish(
         simulcast: false,
         video_codec: VideoCodec::H264,
         video_encoding: Some(VideoEncoding {
-            max_bitrate: 3_500_000,
+            max_bitrate: quality.bitrate(),
             max_framerate: 30.,
         }),
+        // O ensaio pode forçar o OpenH264, usado no Windows.
+        #[cfg(test)]
+        video_encoder: if std::env::var_os("TEST_SOFTWARE").is_some() {
+            livekit::options::VideoEncoderBackend::Software
+        } else {
+            Default::default()
+        },
         ..Default::default()
     };
     let published = room
@@ -140,7 +166,7 @@ pub async fn publish(
         std::thread::spawn(move || {
             let mut phase = 0u8;
             while active.load(Ordering::Acquire) {
-                let mut pixels = I420Buffer::new_black(1280, 720);
+                let mut pixels = I420Buffer::new_black(width, height);
                 pixels.data_mut().0.fill(phase);
                 phase = phase.wrapping_add(4);
                 video.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, pixels));
@@ -185,7 +211,7 @@ pub async fn publish(
                 let (sy, su, sv) = pixels.strides();
                 let (y, u, v) = pixels.data_mut();
                 argb_to_i420(f.data(), f.stride(), y, sy, u, su, v, sv, w, h);
-                let (dw, dh) = fit(w as u32, h as u32, 1280, 720);
+                let (dw, dh) = fit(w as u32, h as u32, width, height);
                 if (dw, dh) != (w as u32, h as u32) {
                     pixels = pixels.scale(dw as i32, dh as i32)
                 }
@@ -362,5 +388,11 @@ pub fn play(
 #[test]
 fn sizing() {
     assert_eq!(fit(3440, 1440, 1280, 720), (1280, 534));
-    assert_eq!(fit(640, 480, 1280, 720), (640, 480))
+    assert_eq!(fit(640, 480, 1280, 720), (640, 480));
+    let (w, h) = Quality::FullHd.size();
+    assert_eq!(fit(2560, 1440, w, h), (1920, 1080));
+    assert_eq!(fit(3440, 1440, w, h), (1920, 802));
+    assert_eq!(fit(1252, 720, w, h), (1252, 720));
+    let q: Quality = serde_json::from_str("\"1080p\"").unwrap();
+    assert_eq!(q.size(), (1920, 1080));
 }

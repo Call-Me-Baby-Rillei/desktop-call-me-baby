@@ -206,6 +206,7 @@ pub async fn run(
             ..Default::default()
         };
         let mut source: Option<video::Source> = None;
+        let mut quality = video::Quality::default();
         let mut upload: Option<video::Upload> = None;
         let mut player: Option<video::Player> = None;
         let mut heartbeat = Instant::now();
@@ -236,7 +237,7 @@ pub async fn run(
             {
                 match timeout(
                     Duration::from_secs(6),
-                    video::publish(&room, src, me.generation, tx.clone()),
+                    video::publish(&room, src, quality, me.generation, tx.clone()),
                 )
                 .await
                 .map_err(|_| LOST)?
@@ -278,7 +279,7 @@ pub async fn run(
             app.emit_to("main", "channel", json!({
                 "id":state.id, "members":state.members, "speaking":speaking,
                 "muted":voice.mic.is_muted(), "deaf":choice.deaf, "game":choice.game,
-                "source":source, "publishing":upload.is_some() && !me.tracks.video.is_empty(), "notice":notice
+                "source":source, "quality":quality, "publishing":upload.is_some() && !me.tracks.video.is_empty(), "notice":notice
             })).map_err(|_| LOST)?;
             let action = loop {
                 tokio::select! {
@@ -371,9 +372,13 @@ pub async fn run(
                         stream: String::new(),
                     });
                 }
-                Action::Share { source: src } if source.is_none() && me.stream.is_empty() => {
+                Action::Share {
+                    source: src,
+                    quality: chosen,
+                } if source.is_none() && me.stream.is_empty() => {
                     notice.clear();
                     source = Some(src);
+                    quality = chosen;
                     send(&mut ws, json!({"type":"share.offer"})).await?;
                 }
                 Action::Lost(g) if upload.as_ref().is_some_and(|u| u.generation == g) => {
@@ -547,9 +552,15 @@ mod tests {
                             id: "test-pattern".into(),
                             title: "Synthetic".into(),
                         };
-                        let mut up = video::publish(&room, source, me.generation, actions.clone())
-                            .await
-                            .unwrap();
+                        let mut up = video::publish(
+                            &room,
+                            source,
+                            video::Quality::FullHd,
+                            me.generation,
+                            actions.clone(),
+                        )
+                        .await
+                        .unwrap();
                         while !up.ready().await {
                             tokio::time::sleep(Duration::from_millis(100)).await
                         }

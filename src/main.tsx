@@ -39,6 +39,7 @@ type Channel = {
   deaf: boolean;
   game: boolean;
   source: Source | null;
+  quality: string;
   publishing: boolean;
   speaking: string[];
   notice: string;
@@ -75,6 +76,7 @@ function App() {
   const [error, setError] = useState("");
   const [sources, setSources] = useState<Source[]>();
   const [chosen, setChosen] = useState("");
+  const [quality, setQuality] = useState("720p");
   useEffect(() => {
     invoke<Account | null>("restore")
       .then(setUser)
@@ -294,9 +296,19 @@ function App() {
                       ))}
                     </select>
                   </label>
+                  <label>
+                    Qualidade
+                    <select
+                      value={quality}
+                      onChange={(e) => setQuality(e.target.value)}
+                    >
+                      <option value="720p">720p, 30 fps</option>
+                      <option value="1080p">1080p, 30 fps</option>
+                    </select>
+                  </label>
                   <p>
                     {sources.length
-                      ? "O primeiro espectador inicia a captura. Até 720p30, sem áudio do jogo."
+                      ? "O primeiro espectador inicia a captura, sem áudio do jogo. 1080p usa mais CPU e internet."
                       : "Nenhuma janela visível. Verifique a permissão de gravação de tela."}
                   </p>
                   <div className="buttons">
@@ -309,6 +321,7 @@ function App() {
                       onClick={() => {
                         action("share", {
                           source: sources.find((w) => w.id === chosen),
+                          quality,
                         });
                         setSources(undefined);
                       }}
@@ -338,7 +351,9 @@ function App() {
                     <div>
                       <strong>{mine ? channel.source?.title : p.name}</strong>
                       <p>
-                        {mine && channel.publishing ? "Ao vivo · " : ""}
+                        {mine && channel.publishing
+                          ? `Ao vivo em até ${channel.quality} · `
+                          : ""}
                         {viewers.length
                           ? viewers
                               .map(

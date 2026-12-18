@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 mod auth;
 mod call;
 mod metrics;
@@ -19,6 +19,7 @@ enum Action {
     },
     Share {
         source: video::Source,
+        quality: video::Quality,
     },
     End,
     #[serde(skip)]

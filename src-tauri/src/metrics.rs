@@ -11,14 +11,15 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{CpuRefreshKind, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{Emitter, Manager};
 use tokio::{sync::mpsc, time::timeout};
 
 pub const INTERVAL: Duration = Duration::from_secs(2);
 const KEEP: usize = 20;
 const HEADER: &str = "hora,segundos,versao,sistema,processador,transmissao,assistindo,\
-cpu_app_pct,ram_app_mb,cpu_total_pct,\
+cpu_app_pct,cpu_motor_pct,cpu_interface_pct,ram_app_mb,ram_motor_mb,ram_interface_mb,\
+cpu_total_pct,medicao_ms,\
 envio_encoder,envio_hardware,envio_largura,envio_altura,captura_fps,captura_ms,conversao_ms,\
 envio_fps,codificacao_ms,envio_kbps,envio_limitacao,envio_perda_pct,envio_rtt_ms,\
 recepcao_decoder,recepcao_hardware,recepcao_largura,recepcao_altura,recepcao_fps,\
@@ -74,7 +75,8 @@ struct Video {
 struct Report {
     cpu: Option<f64>,
     ram_mb: Option<f64>,
-    system_cpu: Option<f64>,
+    #[serde(skip)]
+    used: Option<Used>,
     upload: Option<Video>,
     player: Option<Video>,
     saving: bool,
@@ -196,28 +198,117 @@ async fn received(
     })
 }
 
-/// CPU (% da máquina inteira) e RAM do app com seus processos filhos, incluindo o WebView2.
+/// Leituras diretas do Windows. O `sysinfo` soma páginas compartilhadas na RAM e, se os
+/// contadores de desempenho não abrem, recarrega todos eles a cada leitura de CPU.
+#[cfg(windows)]
+mod native {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, FILETIME},
+        System::{
+            ProcessStatus::{
+                GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+            },
+            Threading::{GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        },
+    };
+
+    /// Conjunto de trabalho privado, o valor da coluna Memória do Gerenciador de Tarefas.
+    /// Exige Windows 10 22H2 ou mais novo.
+    pub fn private_memory(pid: u32) -> Option<u64> {
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            let mut info: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
+            let size = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+            info.cb = size;
+            let ok = GetProcessMemoryInfo(
+                handle,
+                (&raw mut info).cast::<PROCESS_MEMORY_COUNTERS>(),
+                size,
+            );
+            CloseHandle(handle);
+            (ok != 0).then_some(info.PrivateWorkingSetSize as u64)
+        }
+    }
+    /// Tempo ocioso e tempo total somados em todos os núcleos.
+    pub fn system_times() -> Option<(u64, u64)> {
+        let mut t = [FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        }; 3];
+        let [idle, kernel, user] = &mut t;
+        if unsafe { GetSystemTimes(idle, kernel, user) } == 0 {
+            return None;
+        }
+        let [idle, kernel, user] =
+            t.map(|t| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64);
+        // O tempo de kernel já inclui o ocioso.
+        Some((idle, kernel + user))
+    }
+}
+
+/// Uso de um grupo de processos. A CPU é a porcentagem da máquina inteira.
+#[derive(Clone, Copy, Default)]
+struct Load {
+    cpu: f64,
+    ram_mb: Option<f64>,
+}
+impl Load {
+    fn add(&mut self, other: Load) {
+        self.cpu += other.cpu;
+        self.ram_mb = self.ram_mb.zip(other.ram_mb).map(|(a, b)| a + b);
+    }
+}
+#[derive(Clone, Copy)]
+struct Used {
+    /// Processo principal em Rust: voz, vídeo e captura.
+    engine: Load,
+    /// Processos filhos, que no Windows são os do WebView2.
+    interface: Load,
+    system_cpu: Option<f64>,
+    cost_ms: f64,
+}
 struct Usage {
     system: System,
     root: Pid,
+    #[cfg(windows)]
+    times: Option<(u64, u64)>,
 }
 impl Usage {
     fn new() -> Option<Self> {
         let mut usage = Self {
             system: System::new().ok()?,
             root: Pid::from_u32(std::process::id()),
+            #[cfg(windows)]
+            times: None,
         };
-        usage.system.refresh_cpu_all();
+        usage.system.refresh_cpu_list(CpuRefreshKind::nothing());
         usage.read();
         Some(usage)
     }
-    fn read(&mut self) -> (f64, f64, f64) {
+    #[cfg(windows)]
+    fn system_cpu(&mut self) -> Option<f64> {
+        let now = native::system_times();
+        let before = std::mem::replace(&mut self.times, now);
+        let ((idle, total), (idle0, total0)) = now.zip(before)?;
+        let span = total.saturating_sub(total0);
+        (span > 0).then(|| 100. - 100. * idle.saturating_sub(idle0) as f64 / span as f64)
+    }
+    #[cfg(not(windows))]
+    fn system_cpu(&mut self) -> Option<f64> {
         self.system.refresh_cpu_usage();
-        self.system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().with_cpu().with_memory(),
-        );
+        Some(self.system.global_cpu_usage() as f64)
+    }
+    fn read(&mut self) -> Used {
+        let began = Instant::now();
+        let system_cpu = self.system_cpu();
+        let kind = ProcessRefreshKind::nothing().with_cpu();
+        #[cfg(not(windows))]
+        let kind = kind.with_memory();
+        self.system
+            .refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
         let processes = self.system.processes();
         let ours = |mut pid: Pid| {
             // Limite contra ciclos: o Windows reutiliza PIDs de pais encerrados.
@@ -232,18 +323,33 @@ impl Usage {
             }
             false
         };
-        let (mut cpu, mut ram) = (0., 0.);
-        for (pid, process) in processes {
-            if ours(*pid) {
-                cpu += process.cpu_usage() as f64;
-                ram += process.memory() as f64;
+        let cores = self.system.cpus().len().max(1) as f64;
+        let mut engine = Load::default();
+        let mut interface = Load {
+            cpu: 0.,
+            ram_mb: Some(0.),
+        };
+        for (pid, process) in processes.iter().filter(|(pid, _)| ours(**pid)) {
+            #[cfg(windows)]
+            let bytes = native::private_memory(pid.as_u32());
+            #[cfg(not(windows))]
+            let bytes = Some(process.memory());
+            let load = Load {
+                cpu: process.cpu_usage() as f64 / cores,
+                ram_mb: bytes.map(|b| b as f64 / 1_048_576.),
+            };
+            if *pid == self.root {
+                engine = load;
+            } else {
+                interface.add(load);
             }
         }
-        (
-            cpu / self.system.cpus().len().max(1) as f64,
-            ram / 1_048_576.,
-            self.system.global_cpu_usage() as f64,
-        )
+        Used {
+            engine,
+            interface,
+            system_cpu,
+            cost_ms: began.elapsed().as_secs_f64() * 1000.,
+        }
     }
 }
 
@@ -255,7 +361,20 @@ fn number(value: Option<f64>) -> String {
 }
 fn row(prefix: &[String], report: &Report) -> String {
     let mut cells = prefix.to_vec();
-    cells.extend([report.cpu, report.ram_mb, report.system_cpu].map(number));
+    let used = report.used;
+    cells.extend(
+        [
+            report.cpu,
+            used.map(|u| u.engine.cpu),
+            used.map(|u| u.interface.cpu),
+            report.ram_mb,
+            used.and_then(|u| u.engine.ram_mb),
+            used.and_then(|u| u.interface.ram_mb),
+            used.and_then(|u| u.system_cpu),
+            used.map(|u| u.cost_ms),
+        ]
+        .map(number),
+    );
     match &report.upload {
         Some(v) => cells.extend([
             text(&v.codec),
@@ -354,10 +473,15 @@ pub fn start(app: tauri::AppHandle) -> mpsc::Sender<Sample> {
             let used = usage
                 .as_mut()
                 .map(|u| tokio::task::block_in_place(|| u.read()));
+            let total = used.map(|u| {
+                let mut all = u.engine;
+                all.add(u.interface);
+                all
+            });
             let mut report = Report {
-                cpu: used.map(|u| u.0),
-                ram_mb: used.map(|u| u.1),
-                system_cpu: used.map(|u| u.2),
+                cpu: total.map(|t| t.cpu),
+                ram_mb: total.and_then(|t| t.ram_mb),
+                used,
                 upload,
                 player,
                 saving: false,
@@ -411,6 +535,7 @@ pub async fn check_sent(track: &LocalVideoTrack) {
         "Métricas do envio: {} {}x{} fps={:?} ms={:?} kbps={:?}",
         video.codec, video.width, video.height, video.fps, video.codec_ms, video.kbps
     );
+    assert_eq!((video.width, video.height), (1920, 1080));
     assert!(!video.codec.is_empty() && video.fps.unwrap() > 0. && video.codec_ms.is_some());
 }
 
@@ -446,7 +571,7 @@ mod tests {
         let mut report = Report {
             cpu: Some(1.),
             ram_mb: Some(2.),
-            system_cpu: None,
+            used: None,
             upload: None,
             player: None,
             saving: true,
@@ -475,7 +600,9 @@ mod tests {
     #[test]
     fn own_process() {
         let mut usage = Usage::new().unwrap();
-        let (cpu, ram, _) = usage.read();
-        assert!(ram > 1. && cpu >= 0.);
+        std::thread::sleep(Duration::from_millis(250));
+        let used = usage.read();
+        assert!(used.engine.ram_mb.unwrap() > 1. && used.engine.cpu >= 0.);
+        assert!((0. ..=100.).contains(&used.system_cpu.unwrap()));
     }
 }

@@ -127,7 +127,13 @@ try {
     null,
     { timeout: 10000 },
   );
-  console.log("Vídeo Rust decodificado no Chrome");
+  console.log(
+    "Vídeo Rust decodificado no Chrome:",
+    await p.evaluate(() => {
+      const v = document.querySelector("video");
+      return v.videoWidth + "x" + v.videoHeight;
+    }),
+  );
   await p.getByText("Browser assistindo").waitFor();
   await click(p, "Parar de assistir");
   await p.locator("video").waitFor({ state: "detached" });
