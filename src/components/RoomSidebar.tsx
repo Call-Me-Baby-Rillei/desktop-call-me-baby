@@ -52,8 +52,9 @@ type RoomSidebarProps = {
   onToggleDeafen: () => void;
   volumes?: Map<string, number>;
   onVolumeChange?: (id: string, volume: number) => void;
-  username: string;
-  onLogout: () => void | Promise<void>;
+  /** Sem username o card da conta fica fora da barra, no layout geral. */
+  username?: string;
+  onLogout?: () => void | Promise<void>;
   logoutBusy?: boolean;
   share: {
     label: string;
@@ -359,11 +360,13 @@ export function RoomSidebar({
           </Popover>
         </Card>
 
-        <AccountCard
-          username={username}
-          onLogout={onLogout}
-          logoutBusy={logoutBusy}
-        />
+        {username && onLogout && (
+          <AccountCard
+            username={username}
+            onLogout={onLogout}
+            logoutBusy={logoutBusy}
+          />
+        )}
 
         <p className="sr-only" aria-live="polite">
           {micBusy

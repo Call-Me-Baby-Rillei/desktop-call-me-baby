@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -24,10 +24,10 @@ import { AccountCard } from "@/components/AccountCard";
 import { AppHeader } from "@/components/AppHeader";
 import { RoomSidebar, type SidebarParticipant } from "@/components/RoomSidebar";
 import {
-  ServerBrowser,
+  ServerShell,
   type JoinTarget,
   type Request,
-} from "@/components/ServerBrowser";
+} from "@/components/ServerShell";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -102,6 +102,10 @@ function App() {
   const [metrics, setMetrics] = useState<Metrics>();
   const [joining, setJoining] = useState(false);
   const [target, setTarget] = useState<JoinTarget | null>(null);
+  const [slug, setSlug] = useState<string | null>(null);
+  const selectServer = useCallback((next: string | null) => setSlug(next), []);
+  // A chamada atual; trocar de canal espera ela terminar antes de entrar no próximo.
+  const call = useRef<Promise<void> | null>(null);
   const request = useCallback<Request>(
     (method, path, body) =>
       invoke("api", { method, path, body: body ?? null }) as never,
@@ -191,6 +195,16 @@ function App() {
       setShareOpen(false);
       setLoggingOut(false);
     }
+  }
+  async function switchTo(next: JoinTarget) {
+    if (call.current) {
+      await invoke("leave").catch(() => undefined);
+      await call.current;
+    }
+    const current = join(next);
+    call.current = current;
+    await current;
+    if (call.current === current) call.current = null;
   }
   async function join(next: JoinTarget) {
     setTarget(next);
@@ -461,14 +475,67 @@ function App() {
         </a>
         <AppHeader />
 
-        {inRoom && user && channel && me ? (
-          <main
-            id="conteudo"
-            className="flex min-h-0 w-full flex-1 flex-col"
-            tabIndex={-1}
+        {user ? (
+          <ServerShell
+            request={request}
+            selected={slug}
+            onSelect={selectServer}
+            activeChannel={inRoom ? (target?.id ?? null) : null}
+            joining={joining && !inRoom ? (target?.id ?? null) : null}
+            onJoin={(next) => {
+              if (!updating) void switchTo(next);
+            }}
+            account={
+              <AccountCard
+                username={user.username}
+                onLogout={logout}
+                logoutBusy={loggingOut}
+                className="w-full"
+              />
+            }
           >
-            <div className="flex min-h-0 w-full flex-1 flex-col gap-3 p-3 sm:p-4">
-              {notice && <Notice message={notice} />}
+            <main
+              id="conteudo"
+              className="flex min-h-0 flex-1 flex-col gap-3 outline-none"
+              tabIndex={-1}
+            >
+            {update && !joining && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm sm:mx-4"
+                role="status"
+              >
+                <span className="flex min-w-0 items-start gap-2">
+                  <Download
+                    aria-hidden="true"
+                    className="mt-0.5 size-4 shrink-0 text-primary"
+                  />
+                  <span>
+                    {updating
+                      ? `Baixando a versão ${update}. O aplicativo vai reabrir sozinho.`
+                      : `Versão ${update} disponível.`}
+                  </span>
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={updating}
+                  onClick={() => void install()}
+                  className="shrink-0"
+                >
+                  {updating && (
+                    <LoaderCircle
+                      aria-hidden="true"
+                      className="animate-spin"
+                    />
+                  )}
+                  {updating ? "Atualizando…" : "Atualizar"}
+                </Button>
+              </div>
+            )}
+
+            {notice && <Notice message={notice} />}
+            {inRoom && channel && me ? (
+            <div className="flex min-h-0 w-full flex-1 flex-col gap-3">
 
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-0.5">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -662,21 +729,49 @@ function App() {
                 </Button>
               </div>
             </div>
-          </main>
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/80 bg-muted/10 p-8 text-center">
+                <span
+                  aria-hidden="true"
+                  className="grid size-11 place-items-center rounded-xl border border-border bg-card text-primary"
+                >
+                  {joining ? (
+                    <LoaderCircle className="size-5 animate-spin" />
+                  ) : (
+                    <Volume2 className="size-5" />
+                  )}
+                </span>
+                <h2 className="text-base font-semibold">
+                  {joining
+                    ? `Conectando a ${target?.name ?? "canal"}…`
+                    : "Escolha um canal de voz"}
+                </h2>
+                <p className="max-w-xs text-sm leading-6 text-muted-foreground text-pretty">
+                  Ao entrar, você ativa o microfone padrão do computador.
+                </p>
+                {joining && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={leaveRoom}
+                  >
+                    Cancelar
+                  </Button>
+                )}
+              </div>
+            )}
+            </main>
+          </ServerShell>
         ) : (
           <main
             id="conteudo"
-            className={cn(
-              "flex w-full flex-1 flex-col",
-              user
-                ? "min-h-0"
-                : "items-center justify-center gap-4 px-4 py-6 sm:px-6",
-            )}
+            className="flex w-full flex-1 flex-col items-center justify-center gap-4 px-4 py-6 sm:px-6"
             tabIndex={-1}
           >
             {update && !joining && (
               <div
-                className="mx-3 mt-3 flex max-w-xl flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm sm:mx-4"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm sm:mx-4"
                 role="status"
               >
                 <span className="flex min-w-0 items-start gap-2">
@@ -708,12 +803,7 @@ function App() {
               </div>
             )}
 
-            {notice && (
-              <div className={cn("w-full", user && "px-3 pt-3 sm:px-4")}>
-                <Notice message={notice} />
-              </div>
-            )}
-
+            {notice && <Notice message={notice} />}
             {user === undefined ? (
               <p
                 role="status"
@@ -725,7 +815,7 @@ function App() {
                 />
                 Verificando sessão…
               </p>
-            ) : !user ? (
+) : (
               <form
                 onSubmit={login}
                 className="w-full max-w-sm space-y-4 rounded-2xl border border-border bg-card/80 p-6 shadow-[0_28px_80px_-48px_rgb(0_0_0_/_0.95)] sm:p-7"
@@ -786,47 +876,7 @@ function App() {
                   {!busy && <ChevronRight aria-hidden="true" />}
                 </Button>
               </form>
-            ) : (
-              <ServerBrowser
-                request={request}
-                joining={joining ? (target?.id ?? null) : null}
-                onJoin={(next) => {
-                  if (!updating) void join(next);
-                }}
-                footer={
-                  <div className="mt-auto flex flex-wrap items-center gap-3">
-                    {joining && (
-                      <div
-                        role="status"
-                        className="flex min-w-64 flex-1 items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm"
-                      >
-                        <span className="flex items-center gap-2">
-                          <LoaderCircle
-                            aria-hidden="true"
-                            className="size-4 animate-spin text-primary"
-                          />
-                          Conectando a {target?.name}…
-                        </span>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={leaveRoom}
-                        >
-                          Cancelar
-                        </Button>
-                      </div>
-                    )}
-                    <AccountCard
-                      username={user.username}
-                      onLogout={logout}
-                      logoutBusy={loggingOut}
-                      className="ml-auto w-full max-w-sm"
-                    />
-                  </div>
-                }
-              />
-            )}
+)}
           </main>
         )}
       </div>
