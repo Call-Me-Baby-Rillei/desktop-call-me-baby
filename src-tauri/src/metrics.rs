@@ -24,7 +24,7 @@ envio_encoder,envio_hardware,envio_largura,envio_altura,captura_fps,captura_ms,c
 envio_fps,codificacao_ms,envio_kbps,envio_limitacao,envio_perda_pct,envio_rtt_ms,\
 recepcao_decoder,recepcao_hardware,recepcao_largura,recepcao_altura,recepcao_fps,\
 decodificacao_ms,recepcao_kbps,recepcao_descartados,apresentacao_fps,apresentacao_ms,\
-envio_gpu_aviso";
+envio_gpu_aviso,ping_ms";
 
 /// Totais acumulados nas threads de mídia. `grab` é a captura e `work` a conversão ou apresentação.
 #[derive(Default)]
@@ -57,6 +57,8 @@ impl Counters {
 
 pub struct Sample {
     pub announced: bool,
+    /// Faixa de voz, usada para medir o ping até o servidor de mídia.
+    pub voice: LocalAudioTrack,
     pub upload: Option<(LocalVideoTrack, Arc<Counters>)>,
     pub player: Option<(RemoteVideoTrack, Arc<Counters>)>,
 }
@@ -89,6 +91,7 @@ struct Report {
     used: Option<Used>,
     upload: Option<Video>,
     player: Option<Video>,
+    ping_ms: Option<f64>,
     saving: bool,
 }
 
@@ -170,6 +173,21 @@ async fn sent(
         }
     }
     found.then_some(video)
+}
+/// Ida e volta do par ICE em uso, em milissegundos.
+async fn ping(track: &LocalAudioTrack) -> Option<f64> {
+    let stats = timeout(Duration::from_secs(1), track.get_stats())
+        .await
+        .ok()?
+        .ok()?;
+    stats.into_iter().find_map(|stat| match stat {
+        RtcStats::CandidatePair(c)
+            if c.candidate_pair.nominated && c.candidate_pair.current_round_trip_time > 0. =>
+        {
+            Some(c.candidate_pair.current_round_trip_time * 1000.)
+        }
+        _ => None,
+    })
 }
 async fn received(
     track: &RemoteVideoTrack,
@@ -426,6 +444,7 @@ fn row(prefix: &[String], report: &Report) -> String {
         None => cells.extend(vec![String::new(); 10]),
     }
     cells.push(text(&crate::encoder::warning()));
+    cells.push(number(report.ping_ms));
     cells.join(",")
 }
 
@@ -488,6 +507,7 @@ pub fn start(app: tauri::AppHandle) -> mpsc::Sender<Sample> {
                 Some((track, counters)) => received(track, counters, &mut down).await,
                 None => None,
             };
+            let ping_ms = ping(&sample.voice).await;
             let used = usage
                 .as_mut()
                 .map(|u| tokio::task::block_in_place(|| u.read()));
@@ -502,6 +522,7 @@ pub fn start(app: tauri::AppHandle) -> mpsc::Sender<Sample> {
                 used,
                 upload,
                 player,
+                ping_ms,
                 saving: false,
             };
             let mut prefix = vec![
@@ -592,6 +613,7 @@ mod tests {
             used: None,
             upload: None,
             player: None,
+            ping_ms: Some(30.),
             saving: true,
         };
         let count = |s: &str| s.matches(',').count();

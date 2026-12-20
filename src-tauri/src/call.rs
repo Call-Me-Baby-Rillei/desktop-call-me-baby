@@ -324,6 +324,7 @@ pub async fn run(
                             // Descarta a amostra se a anterior ainda não terminou.
                             let _ = recorder.try_send(metrics::Sample {
                                 announced: !me.stream.is_empty(),
+                                voice: voice.mic.clone(),
                                 upload: upload.as_ref().map(|u| u.metrics()),
                                 player: player.as_ref().map(|p| p.metrics()),
                             });

@@ -9,7 +9,6 @@ import {
   LoaderCircle,
   Monitor,
   Phone,
-  PhoneOff,
   Play,
   RefreshCw,
   ScreenShare,
@@ -22,9 +21,14 @@ import {
 import "./style.css";
 import { AccountCard } from "@/components/AccountCard";
 import { AppHeader } from "@/components/AppHeader";
-import { RoomSidebar, type SidebarParticipant } from "@/components/RoomSidebar";
+import {
+  CallPanel,
+  ChannelPeople,
+  type SidebarParticipant,
+} from "@/components/CallDock";
 import {
   ServerShell,
+  ShellPortal,
   type JoinTarget,
   type Request,
 } from "@/components/ServerShell";
@@ -71,6 +75,7 @@ type Metrics = {
   ramMb: number | null;
   upload: Video | null;
   player: Video | null;
+  pingMs: number | null;
   saving: boolean;
 };
 const show = (n: number | null, digits = 0) =>
@@ -286,6 +291,8 @@ function App() {
       isSpeaking: channel.speaking.includes(p.id),
       isSharing: Boolean(p.stream),
       isWatching: Boolean(p.watching),
+      isMuted: p.id === me?.id && channel.muted,
+      isDeafened: p.id === me?.id && channel.deaf,
     })) ?? [];
 
   const sharePanel =
@@ -499,268 +506,260 @@ function App() {
               className="flex min-h-0 flex-1 flex-col gap-3 outline-none"
               tabIndex={-1}
             >
-            {update && !joining && (
-              <div
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm sm:mx-4"
-                role="status"
-              >
-                <span className="flex min-w-0 items-start gap-2">
-                  <Download
-                    aria-hidden="true"
-                    className="mt-0.5 size-4 shrink-0 text-primary"
-                  />
-                  <span>
-                    {updating
-                      ? `Baixando a versão ${update}. O aplicativo vai reabrir sozinho.`
-                      : `Versão ${update} disponível.`}
-                  </span>
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={updating}
-                  onClick={() => void install()}
-                  className="shrink-0"
+              {update && !joining && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm sm:mx-4"
+                  role="status"
                 >
-                  {updating && (
-                    <LoaderCircle
+                  <span className="flex min-w-0 items-start gap-2">
+                    <Download
                       aria-hidden="true"
-                      className="animate-spin"
+                      className="mt-0.5 size-4 shrink-0 text-primary"
                     />
-                  )}
-                  {updating ? "Atualizando…" : "Atualizar"}
-                </Button>
-              </div>
-            )}
-
-            {notice && <Notice message={notice} />}
-            {inRoom && channel && me ? (
-            <div className="flex min-h-0 w-full flex-1 flex-col gap-3">
-
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-0.5">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                  <h1 className="text-lg font-semibold tracking-tight text-balance">
-                    {target?.name}
-                  </h1>
-                  <span className="text-xs text-muted-foreground">
-                    {target?.server}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <span
-                      className="relative flex size-1.5"
-                      aria-hidden="true"
-                    >
-                      <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-40" />
-                      <span className="relative inline-flex size-1.5 rounded-full bg-success" />
+                    <span>
+                      {updating
+                        ? `Baixando a versão ${update}. O aplicativo vai reabrir sozinho.`
+                        : `Versão ${update} disponível.`}
                     </span>
-                    Voz conectada
                   </span>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={leaveRoom}
-                >
-                  <PhoneOff aria-hidden="true" />
-                  Sair da sala
-                </Button>
-              </div>
-
-              <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto pb-1 min-[720px]:grid-cols-[16rem_minmax(0,1fr)] min-[960px]:grid-cols-[18rem_minmax(0,1fr)] min-[720px]:overflow-hidden">
-                <RoomSidebar
-                  participants={sidebarParticipants}
-                  micEnabled={!channel.muted}
-                  deafened={channel.deaf}
-                  micBusy={controlBusy === "mute"}
-                  deafBusy={controlBusy === "deafen"}
-                  onToggleMic={() => void toggleControl("mute")}
-                  onToggleDeafen={() => void toggleControl("deafen")}
-                  username={user.username}
-                  onLogout={logout}
-                  logoutBusy={loggingOut}
-                  share={{
-                    label: channel.source
-                      ? "Gerenciar compartilhamento de janela"
-                      : "Compartilhar janela",
-                    active: Boolean(channel.source),
-                    busy,
-                    content: sharePanel,
-                  }}
-                  shareOpen={shareOpen}
-                  onShareOpenChange={changeShareOpen}
-                />
-
-                <section className="flex min-h-[24rem] min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card/70 shadow-sm min-[720px]:min-h-0">
-                  <div className="flex shrink-0 flex-wrap items-start gap-3 border-b border-border/70 px-4 py-3.5 sm:px-5">
-                    <div className="min-w-0 space-y-0.5">
-                      <h2 className="text-sm font-semibold tracking-tight">
-                        Transmissões
-                      </h2>
-                      <p className="text-xs text-muted-foreground">
-                        Assista ao que está ao vivo.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-5">
-                    {!screens.length && (
-                      <div className="flex min-h-52 flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border/80 bg-muted/15 p-6 text-center">
-                        <span
-                          aria-hidden="true"
-                          className="mb-3 grid size-10 place-items-center rounded-xl border border-border bg-background/50 text-primary"
-                        >
-                          <Monitor className="size-5" />
-                        </span>
-                        <h3 className="text-sm font-medium">
-                          Ninguém está transmitindo
-                        </h3>
-                        <p className="mt-1.5 max-w-xs text-xs leading-5 text-muted-foreground text-pretty">
-                          Quando uma janela estiver disponível, escolha qual
-                          assistir.
-                        </p>
-                      </div>
-                    )}
-
-                    {screens.length > 0 && (
-                      <div className="space-y-2">
-                        {screens.map((p) => {
-                          const viewers = channel.members.filter(
-                            (m) => m.watching === p.stream,
-                          );
-                          const mine = p.id === me.id;
-                          const selected = me.watching === p.stream;
-                          return (
-                            <article
-                              key={p.stream}
-                              className={cn(
-                                "flex items-start justify-between gap-3 rounded-lg border px-3 py-3 transition-colors",
-                                selected
-                                  ? "border-primary/40 bg-primary/5"
-                                  : "border-border/70 bg-muted/20",
-                              )}
-                            >
-                              <div className="min-w-0">
-                                <strong className="block truncate text-sm font-medium">
-                                  {mine ? channel.source?.title : p.name}
-                                </strong>
-                                <p className="mt-1 text-xs leading-4 text-muted-foreground text-pretty">
-                                  {mine && channel.publishing
-                                    ? `Ao vivo em até ${channel.quality} · `
-                                    : ""}
-                                  {viewers.length
-                                    ? viewers
-                                        .map(
-                                          (v) =>
-                                            v.name +
-                                            (v.playing
-                                              ? " assistindo"
-                                              : " conectando"),
-                                        )
-                                        .join(", ")
-                                    : "Aguardando espectadores"}
-                                </p>
-                              </div>
-                              {!mine && (
-                                <Button
-                                  type="button"
-                                  variant={selected ? "secondary" : "default"}
-                                  size="sm"
-                                  className="shrink-0"
-                                  onClick={() =>
-                                    void action("watch", {
-                                      stream: selected ? "" : p.stream,
-                                    })
-                                  }
-                                >
-                                  {selected ? (
-                                    <Square aria-hidden="true" />
-                                  ) : (
-                                    <Play aria-hidden="true" />
-                                  )}
-                                  {selected ? "Parar" : "Assistir"}
-                                </Button>
-                              )}
-                            </article>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {me.watching && (
-                      <div className="mt-4 flex justify-end">
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          aria-pressed={channel.game}
-                          onClick={() => void action("game")}
-                        >
-                          {channel.game ? (
-                            <Volume2 aria-hidden="true" />
-                          ) : (
-                            <VolumeX aria-hidden="true" />
-                          )}
-                          Som da transmissão{" "}
-                          {channel.game ? "ativo" : "desativado"}
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                </section>
-              </div>
-
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-muted-foreground">
-                <span className="min-w-0 break-words tabular-nums">
-                  {metricsSummary}
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() =>
-                    void invoke("open_metrics").catch((e) =>
-                      setError(String(e)),
-                    )
-                  }
-                >
-                  <Gauge aria-hidden="true" />
-                  Abrir métricas
-                </Button>
-              </div>
-            </div>
-            ) : (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/80 bg-muted/10 p-8 text-center">
-                <span
-                  aria-hidden="true"
-                  className="grid size-11 place-items-center rounded-xl border border-border bg-card text-primary"
-                >
-                  {joining ? (
-                    <LoaderCircle className="size-5 animate-spin" />
-                  ) : (
-                    <Volume2 className="size-5" />
-                  )}
-                </span>
-                <h2 className="text-base font-semibold">
-                  {joining
-                    ? `Conectando a ${target?.name ?? "canal"}…`
-                    : "Escolha um canal de voz"}
-                </h2>
-                <p className="max-w-xs text-sm leading-6 text-muted-foreground text-pretty">
-                  Ao entrar, você ativa o microfone padrão do computador.
-                </p>
-                {joining && (
                   <Button
                     type="button"
-                    variant="secondary"
                     size="sm"
-                    onClick={leaveRoom}
+                    disabled={updating}
+                    onClick={() => void install()}
+                    className="shrink-0"
                   >
-                    Cancelar
+                    {updating && (
+                      <LoaderCircle
+                        aria-hidden="true"
+                        className="animate-spin"
+                      />
+                    )}
+                    {updating ? "Atualizando…" : "Atualizar"}
                   </Button>
-                )}
-              </div>
-            )}
+                </div>
+              )}
+
+              {notice && <Notice message={notice} />}
+              {inRoom && channel && me ? (
+                <div className="flex min-h-0 w-full flex-1 flex-col gap-3">
+                  <div className="flex shrink-0 flex-wrap items-baseline gap-x-2.5 gap-y-1 px-0.5">
+                    <h1 className="text-lg font-semibold tracking-tight text-balance">
+                      {target?.name}
+                    </h1>
+                    <span className="text-xs text-muted-foreground">
+                      {target?.server}
+                    </span>
+                  </div>
+
+                  <ShellPortal slot="people">
+                    <ChannelPeople people={sidebarParticipants} />
+                  </ShellPortal>
+                  <ShellPortal slot="call">
+                    <CallPanel
+                      channel={target?.name ?? ""}
+                      server={target?.server ?? ""}
+                      status="connected"
+                      pingMs={metrics?.pingMs}
+                      micEnabled={!channel.muted}
+                      deafened={channel.deaf}
+                      micBusy={controlBusy === "mute"}
+                      deafBusy={controlBusy === "deafen"}
+                      onToggleMic={() => void toggleControl("mute")}
+                      onToggleDeafen={() => void toggleControl("deafen")}
+                      share={{
+                        label: channel.source
+                          ? "Gerenciar compartilhamento de janela"
+                          : "Compartilhar janela",
+                        active: Boolean(channel.source),
+                        busy,
+                        content: sharePanel,
+                      }}
+                      shareOpen={shareOpen}
+                      onShareOpenChange={changeShareOpen}
+                      onLeave={leaveRoom}
+                    />
+                  </ShellPortal>
+
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card/70 shadow-sm">
+                      <div className="flex shrink-0 flex-wrap items-start gap-3 border-b border-border/70 px-4 py-3.5 sm:px-5">
+                        <div className="min-w-0 space-y-0.5">
+                          <h2 className="text-sm font-semibold tracking-tight">
+                            Transmissões
+                          </h2>
+                          <p className="text-xs text-muted-foreground">
+                            Assista ao que está ao vivo.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-5">
+                        {!screens.length && (
+                          <div className="flex min-h-52 flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border/80 bg-muted/15 p-6 text-center">
+                            <span
+                              aria-hidden="true"
+                              className="mb-3 grid size-10 place-items-center rounded-xl border border-border bg-background/50 text-primary"
+                            >
+                              <Monitor className="size-5" />
+                            </span>
+                            <h3 className="text-sm font-medium">
+                              Ninguém está transmitindo
+                            </h3>
+                            <p className="mt-1.5 max-w-xs text-xs leading-5 text-muted-foreground text-pretty">
+                              Quando uma janela estiver disponível, escolha qual
+                              assistir.
+                            </p>
+                          </div>
+                        )}
+
+                        {screens.length > 0 && (
+                          <div className="space-y-2">
+                            {screens.map((p) => {
+                              const viewers = channel.members.filter(
+                                (m) => m.watching === p.stream,
+                              );
+                              const mine = p.id === me.id;
+                              const selected = me.watching === p.stream;
+                              return (
+                                <article
+                                  key={p.stream}
+                                  className={cn(
+                                    "flex items-start justify-between gap-3 rounded-lg border px-3 py-3 transition-colors",
+                                    selected
+                                      ? "border-primary/40 bg-primary/5"
+                                      : "border-border/70 bg-muted/20",
+                                  )}
+                                >
+                                  <div className="min-w-0">
+                                    <strong className="block truncate text-sm font-medium">
+                                      {mine ? channel.source?.title : p.name}
+                                    </strong>
+                                    <p className="mt-1 text-xs leading-4 text-muted-foreground text-pretty">
+                                      {mine && channel.publishing
+                                        ? `Ao vivo em até ${channel.quality} · `
+                                        : ""}
+                                      {viewers.length
+                                        ? viewers
+                                            .map(
+                                              (v) =>
+                                                v.name +
+                                                (v.playing
+                                                  ? " assistindo"
+                                                  : " conectando"),
+                                            )
+                                            .join(", ")
+                                        : "Aguardando espectadores"}
+                                    </p>
+                                  </div>
+                                  {!mine && (
+                                    <Button
+                                      type="button"
+                                      variant={
+                                        selected ? "secondary" : "default"
+                                      }
+                                      size="sm"
+                                      className="shrink-0"
+                                      onClick={() =>
+                                        void action("watch", {
+                                          stream: selected ? "" : p.stream,
+                                        })
+                                      }
+                                    >
+                                      {selected ? (
+                                        <Square aria-hidden="true" />
+                                      ) : (
+                                        <Play aria-hidden="true" />
+                                      )}
+                                      {selected ? "Parar" : "Assistir"}
+                                    </Button>
+                                  )}
+                                </article>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {me.watching && (
+                          <div className="mt-4 flex justify-end">
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="sm"
+                              aria-pressed={channel.game}
+                              onClick={() => void action("game")}
+                            >
+                              {channel.game ? (
+                                <Volume2 aria-hidden="true" />
+                              ) : (
+                                <VolumeX aria-hidden="true" />
+                              )}
+                              Som da transmissão{" "}
+                              {channel.game ? "ativo" : "desativado"}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    </section>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-muted-foreground">
+                    <span className="min-w-0 break-words tabular-nums">
+                      {metricsSummary}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        void invoke("open_metrics").catch((e) =>
+                          setError(String(e)),
+                        )
+                      }
+                    >
+                      <Gauge aria-hidden="true" />
+                      Abrir métricas
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border/80 bg-muted/10 p-8 text-center">
+                  <span
+                    aria-hidden="true"
+                    className="grid size-11 place-items-center rounded-xl border border-border bg-card text-primary"
+                  >
+                    {joining ? (
+                      <LoaderCircle className="size-5 animate-spin" />
+                    ) : (
+                      <Volume2 className="size-5" />
+                    )}
+                  </span>
+                  <h2 className="text-base font-semibold">
+                    {joining
+                      ? `Conectando a ${target?.name ?? "canal"}…`
+                      : "Escolha um canal de voz"}
+                  </h2>
+                  <p className="max-w-xs text-sm leading-6 text-muted-foreground text-pretty">
+                    Ao entrar, você ativa o microfone padrão do computador.
+                  </p>
+                  {joining && (
+                    <ShellPortal slot="call">
+                      <CallPanel
+                        channel={target?.name ?? ""}
+                        server={target?.server ?? ""}
+                        status="connecting"
+                        micEnabled
+                        deafened={false}
+                        micBusy
+                        deafBusy
+                        onToggleMic={() => undefined}
+                        onToggleDeafen={() => undefined}
+                        onLeave={leaveRoom}
+                      />
+                    </ShellPortal>
+                  )}
+                </div>
+              )}
             </main>
           </ServerShell>
         ) : (
@@ -793,10 +792,7 @@ function App() {
                   className="shrink-0"
                 >
                   {updating && (
-                    <LoaderCircle
-                      aria-hidden="true"
-                      className="animate-spin"
-                    />
+                    <LoaderCircle aria-hidden="true" className="animate-spin" />
                   )}
                   {updating ? "Atualizando…" : "Atualizar"}
                 </Button>
@@ -815,7 +811,7 @@ function App() {
                 />
                 Verificando sessão…
               </p>
-) : (
+            ) : (
               <form
                 onSubmit={login}
                 className="w-full max-w-sm space-y-4 rounded-2xl border border-border bg-card/80 p-6 shadow-[0_28px_80px_-48px_rgb(0_0_0_/_0.95)] sm:p-7"
@@ -867,16 +863,13 @@ function App() {
                   disabled={busy}
                 >
                   {busy && (
-                    <LoaderCircle
-                      aria-hidden="true"
-                      className="animate-spin"
-                    />
+                    <LoaderCircle aria-hidden="true" className="animate-spin" />
                   )}
                   {busy ? "Entrando…" : "Entrar"}
                   {!busy && <ChevronRight aria-hidden="true" />}
                 </Button>
               </form>
-)}
+            )}
           </main>
         )}
       </div>
