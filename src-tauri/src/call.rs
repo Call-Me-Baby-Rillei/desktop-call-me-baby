@@ -119,6 +119,7 @@ async fn read(ws: &mut Socket) -> Result<Value, String> {
 }
 async fn open(
     cookie: String,
+    channel: Option<i64>,
 ) -> Result<
     (
         Socket,
@@ -128,7 +129,7 @@ async fn open(
     ),
     String,
 > {
-    let mut ws = auth::connect(cookie).await?;
+    let mut ws = auth::connect(cookie, channel).await?;
     let mut s: Snapshot = serde_json::from_value(read(&mut ws).await?).map_err(|_| LOST)?;
     let mut options = RoomOptions::default();
     options.auto_subscribe = false;
@@ -189,6 +190,7 @@ async fn stop_upload(room: &Room, upload: &mut Option<video::Upload>) -> Result<
 pub async fn run(
     app: tauri::AppHandle,
     cookie: String,
+    channel: i64,
     tx: mpsc::Sender<Action>,
     mut rx: mpsc::Receiver<Action>,
     mut stopped: tokio::sync::oneshot::Receiver<()>,
@@ -197,7 +199,7 @@ pub async fn run(
     #[cfg(windows)]
     let _ducking = crate::ducking::disable().await;
     let (mut ws, mut state, room, mut events) = tokio::select! {
-    r=timeout(Duration::from_secs(14),open(cookie))=>r.map_err(|_|LOST)??,
+    r=timeout(Duration::from_secs(14),open(cookie, Some(channel)))=>r.map_err(|_|LOST)??,
     _=&mut stopped=>return Ok(())
     };
     let session = async {
@@ -304,6 +306,9 @@ pub async fn run(
                             Some("watch.error") => {
                                 notice = msg["message"].as_str().unwrap_or("Tela indisponível.").into();
                                 break None
+                            }
+                            Some("channel.closed") => {
+                                return Err(msg["message"].as_str().unwrap_or("O canal de voz foi excluído.").into())
                             }
                             _ => {}
                         }
@@ -449,7 +454,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(user.username, "Native");
-        let (mut ws, mut s, room, mut events) = open(cookie).await.unwrap();
+        let (mut ws, mut s, room, mut events) = open(cookie, Some(1)).await.unwrap();
         let audio = NativeAudioSource::new(AudioSourceOptions::default(), 48000, 1, 100);
         let mic =
             LocalAudioTrack::create_audio_track("test", RtcAudioSource::Native(audio.clone()));

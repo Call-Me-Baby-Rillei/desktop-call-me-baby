@@ -19,7 +19,7 @@ Use e-mail ou usuário e senha. A opção de manter a sessão salva somente o co
 
 ## Testar com dois computadores
 
-1. Abra o desktop em um computador e o site em outro, com contas distintas. Conecte fones e autorize o microfone. Entre na sala Geral. Confira voz bidirecional, quem está falando, silenciar e ensurdecer.
+1. Abra o desktop em um computador e o site em outro, com contas distintas. Conecte fones e autorize o microfone. Escolha um servidor e entre no mesmo canal de voz. Confira voz bidirecional, quem está falando, silenciar e ensurdecer.
 2. No desktop, clique em Compartilhar janela e selecione uma janela de teste. No macOS permita a gravação de tela se solicitado e reabra o app se necessário. A listagem é local. Só a escolha explícita anuncia a transmissão.
 3. Aguarde sem espectadores. O capturador ativo e a publicação de tela só são criados quando o servidor sinaliza demanda. O app confere ID e título da janela antes de cada início. Se o título mudar em espera, selecione a janela novamente.
 4. Clique em Assistir no site. Ao parar, o anúncio deve permanecer e a publicação sair. Encerre o anúncio. Inverta os papéis e compartilhe uma aba do navegador com som. Assista no desktop, alterne o áudio da transmissão e feche o player. A voz continua.

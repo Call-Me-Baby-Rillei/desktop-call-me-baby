@@ -7,6 +7,7 @@ mod encoder;
 #[cfg(windows)]
 mod media_foundation;
 mod metrics;
+mod servers;
 mod update;
 mod video;
 
@@ -62,6 +63,7 @@ async fn join(
     app: tauri::AppHandle,
     control: State<'_, Control>,
     auth: State<'_, auth::Auth>,
+    channel: i64,
 ) -> Result<(), String> {
     let cookie = auth.0.lock().unwrap().clone().ok_or("Entre novamente.")?;
     let (tx, rx) = mpsc::channel(32);
@@ -76,7 +78,7 @@ async fn join(
             stop: Some(stop),
         });
     }
-    let result = call::run(app, cookie, tx, rx, stopped).await;
+    let result = call::run(app, cookie, channel, tx, rx, stopped).await;
     control.0.lock().unwrap().take();
     result
 }
@@ -108,6 +110,7 @@ fn main() {
             auth::login,
             auth::restore,
             auth::logout,
+            servers::api,
             video::windows,
             metrics::open_metrics,
             update::check_update,

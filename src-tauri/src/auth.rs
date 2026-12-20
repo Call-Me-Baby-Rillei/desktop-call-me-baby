@@ -42,7 +42,7 @@ fn vault() -> Result<keyring::Entry, String> {
     keyring::Entry::new("cloud.rillei.callmebaby", HOSTS.0)
         .map_err(|_| "Cofre do sistema indisponível.".into())
 }
-fn client() -> Result<Client, String> {
+pub(crate) fn client() -> Result<Client, String> {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(12))
@@ -109,8 +109,13 @@ pub async fn logout(auth: tauri::State<'_, Auth>) -> Result<(), String> {
     }
     Ok(())
 }
-pub async fn connect(cookie: String) -> Result<Socket, String> {
-    let mut req = HOSTS.2.into_client_request().map_err(|_| "URL inválida.")?;
+/// Sem canal, entra na sala legada da API.
+pub async fn connect(cookie: String, channel: Option<i64>) -> Result<Socket, String> {
+    let url = match channel {
+        Some(id) => format!("{}?channel={id}", HOSTS.2),
+        None => HOSTS.2.to_owned(),
+    };
+    let mut req = url.into_client_request().map_err(|_| "URL inválida.")?;
     req.headers_mut().insert("Origin", HOSTS.0.parse().unwrap());
     req.headers_mut()
         .insert("Cookie", cookie.parse().map_err(|_| "Sessão inválida.")?);

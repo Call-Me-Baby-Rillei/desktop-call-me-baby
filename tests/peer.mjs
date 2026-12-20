@@ -68,7 +68,8 @@ async function join(name) {
   await p.locator("#login").fill(name);
   await p.locator("#password").fill(password);
   await click(p, "Entrar");
-  await click(p, "Entrar na sala");
+  // Canal de voz criado por setup.cjs.
+  await click(p, "Entrar em Sala");
   await p
     .getByRole("button", { name: "Silenciar microfone" })
     .waitFor({ timeout: 12000 })

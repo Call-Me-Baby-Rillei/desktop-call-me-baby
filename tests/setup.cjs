@@ -28,4 +28,7 @@ async function register(username, invite) {
   const { cookie } = await register("Native", process.env.ADMIN_SETUP_TOKEN);
   const { body } = await post("invites", { uses: 1, hours: 1 }, cookie);
   await register("Browser", body.code);
+  // Banco novo: o servidor e o canal recebem o id 1, usado pelo teste nativo.
+  const server = await post("servers", { name: "Teste" }, cookie);
+  await post(`servers/${server.body.id}/channels`, { name: "Sala" }, cookie);
 })();

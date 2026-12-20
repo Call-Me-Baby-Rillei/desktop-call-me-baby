@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -23,6 +23,11 @@ import "./style.css";
 import { AccountCard } from "@/components/AccountCard";
 import { AppHeader } from "@/components/AppHeader";
 import { RoomSidebar, type SidebarParticipant } from "@/components/RoomSidebar";
+import {
+  ServerBrowser,
+  type JoinTarget,
+  type Request,
+} from "@/components/ServerBrowser";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -96,6 +101,12 @@ function App() {
   const [channel, setChannel] = useState<Channel>();
   const [metrics, setMetrics] = useState<Metrics>();
   const [joining, setJoining] = useState(false);
+  const [target, setTarget] = useState<JoinTarget | null>(null);
+  const request = useCallback<Request>(
+    (method, path, body) =>
+      invoke("api", { method, path, body: body ?? null }) as never,
+    [],
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [sources, setSources] = useState<Source[]>();
@@ -181,11 +192,12 @@ function App() {
       setLoggingOut(false);
     }
   }
-  async function join() {
+  async function join(next: JoinTarget) {
+    setTarget(next);
     setJoining(true);
     setError("");
     try {
-      await invoke("join");
+      await invoke("join", { channel: next.id });
     } catch (e) {
       setError(String(e));
     } finally {
@@ -438,7 +450,7 @@ function App() {
       <div
         className={cn(
           "flex w-full flex-col",
-          inRoom ? "h-dvh overflow-hidden" : "min-h-dvh",
+          user ? "h-dvh overflow-hidden" : "min-h-dvh",
         )}
       >
         <a
@@ -461,8 +473,11 @@ function App() {
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-0.5">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                   <h1 className="text-lg font-semibold tracking-tight text-balance">
-                    Sala Geral
+                    {target?.name}
                   </h1>
+                  <span className="text-xs text-muted-foreground">
+                    {target?.server}
+                  </span>
                   <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
                     <span
                       className="relative flex size-1.5"
@@ -651,12 +666,17 @@ function App() {
         ) : (
           <main
             id="conteudo"
-            className="flex w-full flex-1 flex-col items-center justify-center gap-4 px-4 py-6 sm:px-6"
+            className={cn(
+              "flex w-full flex-1 flex-col",
+              user
+                ? "min-h-0"
+                : "items-center justify-center gap-4 px-4 py-6 sm:px-6",
+            )}
             tabIndex={-1}
           >
             {update && !joining && (
               <div
-                className="flex w-full max-w-xl flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm"
+                className="mx-3 mt-3 flex max-w-xl flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm sm:mx-4"
                 role="status"
               >
                 <span className="flex min-w-0 items-start gap-2">
@@ -688,7 +708,11 @@ function App() {
               </div>
             )}
 
-            {notice && <Notice message={notice} />}
+            {notice && (
+              <div className={cn("w-full", user && "px-3 pt-3 sm:px-4")}>
+                <Notice message={notice} />
+              </div>
+            )}
 
             {user === undefined ? (
               <p
@@ -763,56 +787,45 @@ function App() {
                 </Button>
               </form>
             ) : (
-              <>
-                <section className="w-full max-w-lg rounded-2xl border border-border bg-card/80 p-6 text-center shadow-[0_28px_80px_-48px_rgb(0_0_0_/_0.95)] sm:p-8">
-                <div
-                  aria-hidden="true"
-                  className="mx-auto mb-4 flex h-11 items-end justify-center gap-1.5"
-                >
-                  {[10, 17, 29, 21, 39, 28, 14, 22, 33, 18, 11].map((n, i) => (
-                    <span
-                      key={i}
-                      className="w-1 rounded-full bg-primary"
-                      style={{ height: n }}
+              <ServerBrowser
+                request={request}
+                joining={joining ? (target?.id ?? null) : null}
+                onJoin={(next) => {
+                  if (!updating) void join(next);
+                }}
+                footer={
+                  <div className="mt-auto flex flex-wrap items-center gap-3">
+                    {joining && (
+                      <div
+                        role="status"
+                        className="flex min-w-64 flex-1 items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/10 px-4 py-3 text-sm"
+                      >
+                        <span className="flex items-center gap-2">
+                          <LoaderCircle
+                            aria-hidden="true"
+                            className="size-4 animate-spin text-primary"
+                          />
+                          Conectando a {target?.name}…
+                        </span>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={leaveRoom}
+                        >
+                          Cancelar
+                        </Button>
+                      </div>
+                    )}
+                    <AccountCard
+                      username={user.username}
+                      onLogout={logout}
+                      logoutBusy={loggingOut}
+                      className="ml-auto w-full max-w-sm"
                     />
-                  ))}
-                </div>
-                <h1 className="text-2xl font-semibold tracking-tight text-balance">
-                  Sala Geral
-                </h1>
-                <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-muted-foreground text-pretty">
-                  {joining
-                    ? "Conectando ao canal de voz…"
-                    : "Ao entrar, você ativa o microfone padrão do computador."}
-                </p>
-                {joining ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="mt-6 h-10 w-full"
-                    onClick={leaveRoom}
-                  >
-                    Cancelar
-                  </Button>
-                ) : (
-                  <Button
-                    type="button"
-                    className="mt-6 h-10 w-full shadow-sm"
-                    disabled={updating}
-                    onClick={() => void join()}
-                  >
-                    <Phone aria-hidden="true" />
-                    Entrar na sala
-                  </Button>
-                )}
-                </section>
-                <AccountCard
-                  username={user.username}
-                  onLogout={logout}
-                  logoutBusy={loggingOut}
-                  className="w-full max-w-sm"
-                />
-              </>
+                  </div>
+                }
+              />
             )}
           </main>
         )}
