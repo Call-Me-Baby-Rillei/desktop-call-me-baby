@@ -6,7 +6,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, Instant},
@@ -23,7 +23,8 @@ cpu_total_pct,medicao_ms,\
 envio_encoder,envio_hardware,envio_largura,envio_altura,captura_fps,captura_ms,conversao_ms,\
 envio_fps,codificacao_ms,envio_kbps,envio_limitacao,envio_perda_pct,envio_rtt_ms,\
 recepcao_decoder,recepcao_hardware,recepcao_largura,recepcao_altura,recepcao_fps,\
-decodificacao_ms,recepcao_kbps,recepcao_descartados,apresentacao_fps,apresentacao_ms";
+decodificacao_ms,recepcao_kbps,recepcao_descartados,apresentacao_fps,apresentacao_ms,\
+envio_gpu_aviso";
 
 /// Totais acumulados nas threads de mídia. `grab` é a captura e `work` a conversão ou apresentação.
 #[derive(Default)]
@@ -31,8 +32,17 @@ pub struct Counters {
     frames: AtomicU64,
     grab: AtomicU64,
     work: AtomicU64,
+    /// Nome e tempo do encoder próprio, que o WebRTC não enxerga.
+    encoder: OnceLock<String>,
+    encode: AtomicU64,
 }
 impl Counters {
+    pub fn encoder(&self, name: &str) {
+        let _ = self.encoder.set(name.into());
+    }
+    pub fn encoded(&self, time: Duration) {
+        self.encode.fetch_add(time.as_micros() as u64, Relaxed);
+    }
     pub fn frame(&self, work: Duration) {
         self.frames.fetch_add(1, Relaxed);
         self.work.fetch_add(work.as_micros() as u64, Relaxed);
@@ -124,6 +134,12 @@ async fn sent(
                 let [frames, grab, work] = counters.totals();
                 video.codec = o.encoder_implementation;
                 video.hardware = o.power_efficient_encoder;
+                let mut encode_time = o.total_encode_time;
+                if let Some(name) = counters.encoder.get() {
+                    video.codec = name.clone();
+                    video.hardware = true;
+                    encode_time = counters.encode.load(Relaxed) as f64 / 1e6;
+                }
                 (video.width, video.height) = (o.frame_width, o.frame_height);
                 video.limitation = match o.quality_limitation_reason {
                     None => "nenhuma",
@@ -136,7 +152,7 @@ async fn sent(
                     Instant::now(),
                     [
                         o.frames_encoded as f64,
-                        o.total_encode_time,
+                        encode_time,
                         r.sent.bytes_sent as f64,
                         frames,
                         grab,
@@ -409,6 +425,7 @@ fn row(prefix: &[String], report: &Report) -> String {
         ]),
         None => cells.extend(vec![String::new(); 10]),
     }
+    cells.push(text(&crate::encoder::warning()));
     cells.join(",")
 }
 
@@ -527,11 +544,11 @@ pub fn open_metrics(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[cfg(all(test, feature = "local"))]
-pub async fn check_sent(track: &LocalVideoTrack) {
-    let (counters, mut previous) = (Counters::default(), Previous::default());
-    sent(track, &counters, &mut previous).await.unwrap();
+pub async fn check_sent(track: &LocalVideoTrack, counters: &Counters) {
+    let mut previous = Previous::default();
+    sent(track, counters, &mut previous).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let video = sent(track, &counters, &mut previous).await.unwrap();
+    let video = sent(track, counters, &mut previous).await.unwrap();
     println!(
         "Métricas do envio: {} {}x{} fps={:?} ms={:?} kbps={:?}",
         video.codec, video.width, video.height, video.fps, video.codec_ms, video.kbps

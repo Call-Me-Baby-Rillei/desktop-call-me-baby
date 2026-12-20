@@ -1,7 +1,7 @@
-use crate::{Action, metrics::Counters};
+use crate::{Action, encoder, metrics::Counters};
 use futures_util::StreamExt;
 use livekit::{
-    options::{VideoCodec, VideoEncoding},
+    options::{VideoCodec, VideoEncoderBackend, VideoEncoding},
     prelude::*,
     webrtc::{
         desktop_capturer::*, native::yuv_helper::argb_to_i420, prelude::*,
@@ -117,6 +117,21 @@ impl Drop for Upload {
         self.active.store(false, Ordering::Release)
     }
 }
+/// Destino dos quadros capturados.
+enum Output {
+    WebRtc(NativeVideoSource),
+    Gpu(encoder::Pipe),
+}
+impl Output {
+    fn send(&self, pixels: I420Buffer) {
+        match self {
+            Self::WebRtc(video) => {
+                video.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, pixels));
+            }
+            Self::Gpu(pipe) => pipe.send(pixels),
+        }
+    }
+}
 pub async fn publish(
     room: &Room,
     source: Source,
@@ -125,24 +140,48 @@ pub async fn publish(
     actions: mpsc::Sender<Action>,
 ) -> Result<Upload, String> {
     let (width, height) = quality.size();
-    let video = NativeVideoSource::new(VideoResolution { width, height }, true);
-    let track =
-        LocalVideoTrack::create_video_track("janela", RtcVideoSource::Native(video.clone()));
+    let active = Arc::new(AtomicBool::new(true));
+    let counters = Arc::new(Counters::default());
+    let encoded = NativeVideoSource::new_encoded(VideoResolution { width, height });
+    let pipe = encoder::start(encoder::Job {
+        video: encoded.clone(),
+        size: (width, height),
+        max_bitrate: quality.bitrate() as u32,
+        generation,
+        active: active.clone(),
+        counters: counters.clone(),
+        actions: actions.clone(),
+    })
+    .await;
+    let (video, backend, output) = match pipe {
+        Some(pipe) => (encoded, VideoEncoderBackend::PreEncoded, Output::Gpu(pipe)),
+        None => {
+            let raw = NativeVideoSource::new(VideoResolution { width, height }, true);
+            (
+                raw.clone(),
+                VideoEncoderBackend::default(),
+                Output::WebRtc(raw),
+            )
+        }
+    };
+    // O ensaio pode forçar o OpenH264, usado no Windows sem GPU.
+    #[cfg(test)]
+    let backend = match backend {
+        VideoEncoderBackend::Auto if std::env::var_os("TEST_SOFTWARE").is_some() => {
+            VideoEncoderBackend::Software
+        }
+        other => other,
+    };
+    let track = LocalVideoTrack::create_video_track("janela", RtcVideoSource::Native(video));
     let options = TrackPublishOptions {
         source: TrackSource::Screenshare,
         simulcast: false,
         video_codec: VideoCodec::H264,
         video_encoding: Some(VideoEncoding {
             max_bitrate: quality.bitrate(),
-            max_framerate: 30.,
+            max_framerate: encoder::FPS as f64,
         }),
-        // O ensaio pode forçar o OpenH264, usado no Windows.
-        #[cfg(test)]
-        video_encoder: if std::env::var_os("TEST_SOFTWARE").is_some() {
-            livekit::options::VideoEncoderBackend::Software
-        } else {
-            Default::default()
-        },
+        video_encoder: backend,
         ..Default::default()
     };
     let published = room
@@ -150,8 +189,6 @@ pub async fn publish(
         .publish_track(LocalTrack::Video(track.clone()), options)
         .await
         .map_err(|_| "Não foi possível publicar a janela.")?;
-    let active = Arc::new(AtomicBool::new(true));
-    let counters = Arc::new(Counters::default());
     let upload = Upload {
         generation,
         sid: published.sid(),
@@ -169,7 +206,7 @@ pub async fn publish(
                 let mut pixels = I420Buffer::new_black(width, height);
                 pixels.data_mut().0.fill(phase);
                 phase = phase.wrapping_add(4);
-                video.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, pixels));
+                output.send(pixels);
                 std::thread::sleep(Duration::from_millis(34));
             }
         });
@@ -217,7 +254,7 @@ pub async fn publish(
                 }
                 converted.frame(began.elapsed());
                 if enabled.load(Ordering::Acquire) {
-                    video.capture_frame(&VideoFrame::new(VideoRotation::VideoRotation0, pixels));
+                    output.send(pixels);
                     let _ = tx.send(true);
                 }
                 callback.store(began.elapsed().as_micros() as u64, Ordering::Relaxed);

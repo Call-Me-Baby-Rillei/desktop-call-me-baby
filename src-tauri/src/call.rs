@@ -324,7 +324,7 @@ pub async fn run(
                             });
                         }
                         if let Some(up) = upload.as_mut()
-                            && me.tracks.video.is_empty() && up.ready().await {
+                            && me.tracks.video != up.sid.to_string() && up.ready().await {
                             send(&mut ws, json!({
                                 "type":"share.ready", "streamId":me.stream,
                                 "generation":me.generation,"trackIds":{"video":up.sid.to_string()}
@@ -382,11 +382,16 @@ pub async fn run(
                     notice.clear();
                     source = Some(src);
                     quality = chosen;
+                    crate::encoder::retry();
                     send(&mut ws, json!({"type":"share.offer"})).await?;
                 }
                 Action::Lost(g) if upload.as_ref().is_some_and(|u| u.generation == g) => {
                     notice = "A janela não está disponível.".into();
                     let _ = tx.try_send(Action::End);
+                }
+                // O laço publica de novo enquanto houver quem assista.
+                Action::Software(g) if upload.as_ref().is_some_and(|u| u.generation == g) => {
+                    stop_upload(&room, &mut upload).await?;
                 }
                 Action::End if !me.stream.is_empty() => {
                     source = None;
@@ -532,8 +537,10 @@ mod tests {
         };
         timeout(Duration::from_secs(25), receive).await.unwrap();
         send(&mut ws, json!({"type":"share.offer"})).await.unwrap();
-        let (actions, _) = mpsc::channel(4);
-        let mut upload = None;
+        let (actions, mut failures) = mpsc::channel(4);
+        // Com falha simulada da GPU, espera a troca para o encoder do WebRTC.
+        let mut fallback = std::env::var_os("TEST_ENCODED_FAIL").is_some();
+        let mut upload: Option<video::Upload> = None;
         let mut played = false;
         let publish = async {
             loop {
@@ -572,8 +579,37 @@ mod tests {
                     }
                     if viewer.playing && !played {
                         tokio::time::sleep(Duration::from_millis(600)).await;
-                        let (track, _) = upload.as_ref().unwrap().metrics();
-                        metrics::check_sent(&track).await;
+                        let (track, counters) = upload.as_ref().unwrap().metrics();
+                        metrics::check_sent(&track, &counters).await;
+                        if fallback {
+                            assert!(matches!(
+                                failures.recv().await,
+                                Some(Action::Software(g)) if g == me.generation
+                            ));
+                            println!("Falha simulada: {}", crate::encoder::warning());
+                            stop_upload(&room, &mut upload).await.unwrap();
+                            let source = video::Source {
+                                id: "test-pattern".into(),
+                                title: "Synthetic".into(),
+                            };
+                            let mut up = video::publish(
+                                &room,
+                                source,
+                                video::Quality::FullHd,
+                                me.generation,
+                                actions.clone(),
+                            )
+                            .await
+                            .unwrap();
+                            while !up.ready().await {
+                                tokio::time::sleep(Duration::from_millis(100)).await
+                            }
+                            send(&mut ws,json!({"type":"share.ready","generation":me.generation,"streamId":me.stream,"trackIds":{"video":up.sid.to_string()}})).await.unwrap();
+                            let (track, counters) = up.metrics();
+                            metrics::check_sent(&track, &counters).await;
+                            upload = Some(up);
+                            fallback = false;
+                        }
                     }
                     played |= viewer.playing;
                 } else if played {

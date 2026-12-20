@@ -39,7 +39,8 @@ Cada chamada grava um CSV no próprio computador, com uma linha a cada 2 segundo
 | `*_motor_*`, `*_interface_*` | Processo principal em Rust e processos filhos, que no Windows são os do WebView2. `*_app_*` é a soma |
 | `ram_*_mb` | No Windows, conjunto de trabalho privado, como no Gerenciador de Tarefas. Fica vazio antes do Windows 10 22H2. No macOS, memória residente |
 | `medicao_ms` | Custo de cada leitura de CPU e RAM |
-| `envio_encoder`, `envio_hardware` | Encoder em uso e se o WebRTC o declara eficiente em energia. `OpenH264` codifica na CPU |
+| `envio_encoder`, `envio_hardware` | Encoder em uso e se ele é de hardware. `OpenH264` codifica na CPU |
+| `envio_gpu_aviso` | Motivo de a transmissão não usar a GPU. Vazio quando não houve falha |
 | `captura_ms`, `conversao_ms`, `codificacao_ms` | Tempo médio por quadro. A conversão inclui a redução para 720p ou 1080p |
 | `captura_fps`, `envio_fps` | Quadros convertidos e quadros codificados por segundo |
 | `envio_limitacao` | O que reduz a qualidade: `nenhuma`, `cpu`, `rede` ou `outra` |
@@ -70,7 +71,9 @@ A chave privada que assina as atualizações fica fora do repositório e no secr
 ## Limites do protótipo
 
 - Usa os dispositivos padrão e o módulo de áudio nativo do libwebrtc. Sem seletor de dispositivo ou ganho individual. No Windows, o app pede ao sistema que não reduza o volume dos outros programas durante a chamada. Ensurdecer remove as assinaturas de áudio e mantém o estado do microfone.
-- Captura somente janela, sem áudio local do jogo. Teto de 720p com 3,5 Mbps ou 1080p com 6 Mbps, sempre a 30 fps, camada única, preferência H.264. Conversão I420 e apresentação em framebuffer nativo usam CPU. Nenhum quadro atravessa a ponte JS. Aceleração de hardware, custo em jogo e 60 fps ainda precisam ser medidos.
+- Captura somente janela, sem áudio local do jogo. Teto de 720p com 3,5 Mbps ou 1080p com 6 Mbps, sempre a 30 fps, camada única, preferência H.264. Conversão I420 e apresentação em framebuffer nativo usam CPU. Nenhum quadro atravessa a ponte JS. O custo da codificação por GPU em jogo e 60 fps ainda precisam ser medidos.
+- No Windows, o vídeo é codificado pela placa de vídeo via Media Foundation (`src-tauri/src/media_foundation.rs`) e entregue pronto ao WebRTC. Sem GPU compatível, ou se ela falhar durante a transmissão, o app publica de novo com o `OpenH264`. Cada nova transmissão volta a tentar a GPU. No macOS, o próprio WebRTC usa o VideoToolbox.
+- Para ensaiar esse caminho no Mac, `TEST_ENCODED` aponta para um H.264 Annex B de 1920x1080 com AUD em `tests/run.sh`. `TEST_ENCODED_FAIL=120` simula a falha da GPU após 120 quadros.
 - Recebe uma tela por vez com som opcional. A política verifica dono, revisão, origem e SID. O primeiro quadro apresentado confirma reprodução. Sem imagem em 10 segundos a escolha é cancelada. O fechamento do player encerra a assinatura. Perder a conexão exige nova entrada.
 - A captura usa o DesktopCapturer do SDK. Teste janelas protegidas e jogos em tela cheia exclusiva antes de contar com a captura. Não há fallback automático para o monitor.
 

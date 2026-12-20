@@ -3,6 +3,9 @@ mod auth;
 mod call;
 #[cfg(windows)]
 mod ducking;
+mod encoder;
+#[cfg(windows)]
+mod media_foundation;
 mod metrics;
 mod update;
 mod video;
@@ -27,6 +30,9 @@ enum Action {
     End,
     #[serde(skip)]
     Lost(u64),
+    /// A GPU falhou: a mesma transmissão continua pela CPU.
+    #[serde(skip)]
+    Software(u64),
     #[serde(skip)]
     Closed(u64),
     #[serde(skip)]

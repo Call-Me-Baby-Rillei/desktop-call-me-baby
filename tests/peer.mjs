@@ -136,6 +136,30 @@ try {
     }),
   );
   await p.getByText("Browser assistindo").waitFor();
+  const frames = () =>
+    p.evaluate(
+      () => document.querySelector("video")?.getVideoPlaybackQuality().totalVideoFrames ?? 0,
+    );
+  if (process.env.TEST_ENCODED_FAIL) {
+    const track = () =>
+      document.querySelector("video")?.srcObject?.getVideoTracks()[0]?.id;
+    const first = await p.evaluate(track);
+    await p.waitForFunction(
+      (old) => {
+        const v = document.querySelector("video");
+        const id = v?.srcObject?.getVideoTracks()[0]?.id;
+        return id && id !== old && v.videoWidth > 0;
+      },
+      first,
+      { timeout: 15000 },
+    );
+    console.log("Chrome passou para a faixa nova sem clicar de novo");
+  }
+  const before = await frames();
+  await p.waitForTimeout(3000);
+  const shown = (await frames()) - before;
+  console.log("Quadros exibidos em 3 s:", shown);
+  assert.ok(shown > 45, "Vídeo travado");
   await click(p, "Parar de assistir");
   await p.locator("video").waitFor({ state: "detached" });
 } finally {
