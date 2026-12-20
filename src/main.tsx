@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import "./style.css";
 import { AccountCard } from "@/components/AccountCard";
+import { usePresenceSounds } from "@/components/sounds";
 import { AppHeader } from "@/components/AppHeader";
 import {
   CallPanel,
@@ -272,6 +273,11 @@ function App() {
   const me = channel?.members.find((p) => p.id === channel.id);
   const screens = channel?.members.filter((p) => p.stream) ?? [];
   const inRoom = Boolean(user && channel && me);
+  usePresenceSounds(
+    inRoom ? channel?.members.map((m) => m.id) : undefined,
+    inRoom ? me?.id : undefined,
+    channel?.deaf,
+  );
   const notice = error || channel?.notice;
   const metricsSummary = metrics
     ? [

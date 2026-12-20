@@ -10,8 +10,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+  Compass,
   FolderPlus,
+  Globe,
   LoaderCircle,
+  LogOut,
   Pencil,
   Plus,
   Server as ServerIcon,
@@ -23,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -44,6 +48,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { ChannelPeople } from "@/components/CallDock";
+import { primeSounds } from "@/components/sounds";
 import { cn } from "@/lib/utils";
 
 // Compartilhado entre o app web e o desktop: cada um fornece o próprio request.
@@ -58,6 +63,14 @@ export type ServerSummary = {
   name: string;
   slug: string;
   admin: boolean;
+  /** Qualquer conta pode entrar. */
+  public: boolean;
+};
+export type PublicServer = {
+  id: number;
+  name: string;
+  slug: string;
+  members: number;
 };
 export type Category = { id: number; name: string };
 export type VoiceChannel = {
@@ -98,6 +111,96 @@ export function ShellPortal({
   return target ? createPortal(children, target) : null;
 }
 
+// Tira a moldura dos cards de dentro da doca, que desenha a própria.
+const bare =
+  "*:data-[slot=card]:rounded-none *:data-[slot=card]:border-0 *:data-[slot=card]:bg-transparent *:data-[slot=card]:shadow-none *:data-[slot=card]:ring-0";
+const DOCK_MS = 300;
+
+/**
+ * Card da conta com as ações da chamada. Ao entrar, as ações aparecem acima
+ * do card e depois os dois se unem; ao sair, separam-se e as ações recolhem.
+ */
+function Dock({
+  slot,
+  setSlot,
+  children,
+}: {
+  slot: HTMLElement | null;
+  setSlot: (el: HTMLElement | null) => void;
+  children: ReactNode;
+}) {
+  const [stage, setStage] = useState<"closed" | "open" | "merged">("closed");
+  // Guarda o último conteúdo da chamada para ele recolher em vez de sumir.
+  const ghost = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!slot) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const update = (removed: Node[]) => {
+      clearTimeout(timer);
+      if (slot.childNodes.length) {
+        ghost.current?.replaceChildren();
+        setStage((s) => (s === "closed" ? "open" : s));
+        timer = setTimeout(() => setStage("merged"), DOCK_MS);
+      } else {
+        if (removed.length) ghost.current?.replaceChildren(...removed);
+        setStage((s) => (s === "closed" ? s : "open"));
+        timer = setTimeout(() => {
+          setStage("closed");
+          timer = setTimeout(() => ghost.current?.replaceChildren(), DOCK_MS);
+        }, DOCK_MS);
+      }
+    };
+    const observer = new MutationObserver((records) =>
+      update(records.flatMap((r) => [...r.removedNodes])),
+    );
+    observer.observe(slot, { childList: true });
+    if (slot.childNodes.length) update([]);
+    return () => {
+      observer.disconnect();
+      clearTimeout(timer);
+    };
+  }, [slot]);
+  const open = stage !== "closed";
+  const merged = stage === "merged";
+  const frame =
+    "border border-sidebar-border bg-card/75 transition-[border-radius,border-color,margin] duration-300 ease-out";
+  return (
+    <div className="flex flex-col" data-stage={stage}>
+      <div
+        className={cn(
+          "grid transition-[grid-template-rows,opacity] duration-300 ease-out",
+          open ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+        )}
+      >
+        <div className="min-h-0 overflow-hidden">
+          <div
+            className={cn(
+              frame,
+              merged
+                ? "mb-0 rounded-t-xl rounded-b-none border-b-transparent"
+                : "mb-3 rounded-xl",
+            )}
+          >
+            <div ref={setSlot} className={bare} />
+            <div ref={ghost} className={bare} aria-hidden="true" inert />
+          </div>
+        </div>
+      </div>
+      <div
+        className={cn(
+          frame,
+          bare,
+          merged
+            ? "rounded-t-none rounded-b-xl border-t-transparent"
+            : "rounded-xl",
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 /** Intervalo da atualização de quem está em cada canal. */
 const PRESENCE_MS = 5000;
 
@@ -105,6 +208,8 @@ type Modal =
   | { kind: "server-new" }
   | { kind: "server-edit" }
   | { kind: "server-delete" }
+  | { kind: "server-leave" }
+  | { kind: "explore" }
   | { kind: "invite" }
   | { kind: "category-new" }
   | { kind: "category-edit"; category: Category }
@@ -127,19 +232,23 @@ function Action({
   onClick,
   children,
   className,
+  side = "top",
+  variant = "ghost",
 }: {
   label: string;
   onClick: () => void;
   children: ReactNode;
   className?: string;
+  side?: "top" | "right" | "bottom";
+  variant?: "ghost" | "outline";
 }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
           type="button"
-          variant="ghost"
-          size="icon-xs"
+          variant={variant}
+          size={variant === "outline" ? "icon-lg" : "icon-xs"}
           aria-label={label}
           onClick={onClick}
           className={cn(
@@ -150,7 +259,7 @@ function Action({
           {children}
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="top" sideOffset={6}>
+      <TooltipContent side={side} sideOffset={6}>
         {label}
       </TooltipContent>
     </Tooltip>
@@ -183,6 +292,7 @@ function NameDialog({
   action,
   categories,
   category,
+  publicFlag,
   submit,
 }: {
   title: string;
@@ -193,11 +303,22 @@ function NameDialog({
   /** Mostra a escolha de categoria quando definido. */
   categories?: Category[];
   category?: number | null;
-  submit: (name: string, category: number | null) => Promise<void>;
+  /** Mostra a opção de servidor público quando definido. */
+  publicFlag?: boolean;
+  submit: (
+    name: string,
+    category: number | null,
+    isPublic: boolean,
+  ) => Promise<void>;
 }) {
+  const [isPublic, setPublic] = useState(Boolean(publicFlag));
   const form = useSubmit(async (data) => {
     const raw = String(data.get("category") ?? "");
-    await submit(String(data.get("name") ?? ""), raw ? Number(raw) : null);
+    await submit(
+      String(data.get("name") ?? ""),
+      raw ? Number(raw) : null,
+      isPublic,
+    );
   });
   return (
     <form onSubmit={form.submit} className="grid gap-4">
@@ -236,6 +357,26 @@ function NameDialog({
           </NativeSelect>
         </div>
       )}
+      {publicFlag !== undefined && (
+        <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border/70 bg-muted/20 p-3">
+          <Checkbox
+            checked={isPublic}
+            onCheckedChange={(checked) => setPublic(checked === true)}
+            aria-describedby="dialog-public-hint"
+            className="mt-0.5"
+          />
+          <span className="grid gap-1">
+            <span className="text-sm font-medium">Servidor público</span>
+            <span
+              id="dialog-public-hint"
+              className="text-xs leading-5 text-muted-foreground"
+            >
+              Qualquer pessoa do Call Me Baby encontra e entra no servidor.
+              Privado, ele só aparece para quem já participa.
+            </span>
+          </span>
+        </label>
+      )}
       {form.error && (
         <p role="alert" className="text-sm text-destructive">
           {form.error}
@@ -247,6 +388,131 @@ function NameDialog({
             <LoaderCircle aria-hidden="true" className="animate-spin" />
           )}
           {action}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+function ExploreDialog({
+  request,
+  joined,
+}: {
+  request: Request;
+  joined: (server: ServerSummary) => Promise<void>;
+}) {
+  const [list, setList] = useState<PublicServer[]>();
+  const [busy, setBusy] = useState<number | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    request<PublicServer[]>("GET", "/servers/public")
+      .then(setList)
+      .catch((e) => {
+        setError(message(e));
+        setList([]);
+      });
+  }, [request]);
+  async function join(id: number) {
+    setBusy(id);
+    setError("");
+    try {
+      await joined(await request<ServerSummary>("POST", `/servers/${id}/join`));
+    } catch (e) {
+      setError(message(e));
+      setBusy(null);
+    }
+  }
+  return (
+    <div className="grid gap-4">
+      <DialogHeader>
+        <DialogTitle>Explorar servidores</DialogTitle>
+        <DialogDescription>
+          Servidores públicos em que você ainda não entrou.
+        </DialogDescription>
+      </DialogHeader>
+      {list === undefined ? (
+        <LoaderCircle
+          aria-label="Carregando servidores públicos"
+          className="mx-auto my-4 size-5 animate-spin text-muted-foreground"
+        />
+      ) : list.length === 0 ? (
+        <p className="rounded-lg border border-dashed border-border/80 px-4 py-6 text-center text-sm text-muted-foreground">
+          Nenhum servidor público novo por enquanto.
+        </p>
+      ) : (
+        <ul className="grid max-h-80 gap-1.5 overflow-y-auto">
+          {list.map((s) => (
+            <li
+              key={s.id}
+              className="flex items-center gap-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5"
+            >
+              <span
+                aria-hidden="true"
+                className="grid size-9 shrink-0 place-items-center rounded-xl bg-muted text-xs font-semibold"
+              >
+                {initials(s.name) || <ServerIcon className="size-4" />}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium">
+                  {s.name}
+                </span>
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {s.members} {s.members === 1 ? "membro" : "membros"}
+                </span>
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                disabled={busy !== null}
+                onClick={() => void join(s.id)}
+                aria-label={`Entrar no servidor ${s.name}`}
+              >
+                {busy === s.id && (
+                  <LoaderCircle aria-hidden="true" className="animate-spin" />
+                )}
+                Entrar
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function LeaveDialog({
+  name,
+  submit,
+}: {
+  name: string;
+  submit: () => Promise<void>;
+}) {
+  const form = useSubmit(submit);
+  return (
+    <form onSubmit={form.submit} className="grid gap-4">
+      <DialogHeader>
+        <DialogTitle>Sair do servidor</DialogTitle>
+        <DialogDescription>
+          Você deixa de ver {name}. Se ele for público, dá para entrar de novo
+          em Explorar servidores.
+        </DialogDescription>
+      </DialogHeader>
+      {form.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {form.error}
+        </p>
+      )}
+      <DialogFooter>
+        <Button type="submit" variant="destructive" disabled={form.busy}>
+          {form.busy && (
+            <LoaderCircle aria-hidden="true" className="animate-spin" />
+          )}
+          Sair do servidor
         </Button>
       </DialogFooter>
     </form>
@@ -454,15 +720,16 @@ export function ServerShell({
             aria-label={`Entrar em ${ch.name}`}
             aria-current={active ? "true" : undefined}
             disabled={joining != null || active}
-            onClick={() =>
-              shown &&
+            onClick={() => {
+              if (!shown) return;
+              primeSounds();
               onJoin({
                 id: ch.id,
                 name: ch.name,
                 server: shown.name,
                 slug: shown.slug,
-              })
-            }
+              });
+            }}
             className={cn(
               "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-default",
               active
@@ -528,9 +795,11 @@ export function ServerShell({
             description="Você será o administrador e o único que pode alterá-lo."
             label="Nome do servidor"
             action="Criar servidor"
-            submit={async (name) => {
+            publicFlag={false}
+            submit={async (name, _category, isPublic) => {
               const created = await request<ServerSummary>("POST", "/servers", {
                 name,
+                public: isPublic,
               });
               setModal(null);
               await loadList();
@@ -549,8 +818,35 @@ export function ServerShell({
               label="Nome do servidor"
               initial={shown.name}
               action="Salvar"
-              submit={async (name) => {
-                await change("PATCH", base, { name });
+              publicFlag={shown.public}
+              submit={async (name, _category, isPublic) => {
+                await change("PATCH", base, { name, public: isPublic });
+                await loadList();
+              }}
+            />
+          )
+        );
+      case "explore":
+        return (
+          <ExploreDialog
+            request={request}
+            joined={async (server) => {
+              setModal(null);
+              await loadList();
+              onSelect(server.slug);
+            }}
+          />
+        );
+      case "server-leave":
+        return (
+          shown && (
+            <LeaveDialog
+              name={shown.name}
+              submit={async () => {
+                await request("POST", `${base}/leave`);
+                setModal(null);
+                setDetail(undefined);
+                lastId.current = null;
                 await loadList();
               }}
             />
@@ -681,17 +977,24 @@ export function ServerShell({
                   </button>
                 ))
               )}
-              <Button
-                type="button"
+              <Action
+                label="Criar servidor"
+                side="right"
                 variant="outline"
-                size="icon-lg"
-                aria-label="Criar servidor"
-                title="Criar servidor"
                 className="size-11 rounded-2xl border-dashed text-success"
                 onClick={() => setModal({ kind: "server-new" })}
               >
                 <Plus aria-hidden="true" />
-              </Button>
+              </Action>
+              <Action
+                label="Explorar servidores"
+                side="right"
+                variant="outline"
+                className="size-11 rounded-2xl border-dashed text-primary"
+                onClick={() => setModal({ kind: "explore" })}
+              >
+                <Compass aria-hidden="true" />
+              </Action>
             </nav>
 
             <aside
@@ -707,6 +1010,22 @@ export function ServerShell({
                     >
                       {shown.name}
                     </h1>
+                    {shown.public && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span
+                            tabIndex={0}
+                            className="grid size-7 place-items-center rounded-md text-muted-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+                            aria-label="Servidor público"
+                          >
+                            <Globe aria-hidden="true" className="size-3.5" />
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent side="bottom" sideOffset={6}>
+                          Servidor público
+                        </TooltipContent>
+                      </Tooltip>
+                    )}
                     {invite && (
                       <Action
                         label="Convidar amigos"
@@ -739,6 +1058,15 @@ export function ServerShell({
                           <Trash2 aria-hidden="true" />
                         </Action>
                       </>
+                    )}
+                    {!admin && (
+                      <Action
+                        label="Sair do servidor"
+                        onClick={() => setModal({ kind: "server-leave" })}
+                        className="hover:text-destructive"
+                      >
+                        <LogOut aria-hidden="true" />
+                      </Action>
                     )}
                   </header>
                   <ScrollArea className="min-h-0 flex-1">
@@ -838,16 +1166,28 @@ export function ServerShell({
                     className="size-5 text-primary"
                   />
                   <p className="text-xs leading-5 text-muted-foreground">
-                    Crie um servidor para organizar os canais de voz.
+                    Crie um servidor ou entre em um servidor público para
+                    começar.
                   </p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => setModal({ kind: "server-new" })}
-                  >
-                    <Plus aria-hidden="true" />
-                    Criar servidor
-                  </Button>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => setModal({ kind: "server-new" })}
+                    >
+                      <Plus aria-hidden="true" />
+                      Criar servidor
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setModal({ kind: "explore" })}
+                    >
+                      <Compass aria-hidden="true" />
+                      Explorar
+                    </Button>
+                  </div>
                 </div>
               ) : (
                 <div className="grid flex-1 place-items-center">
@@ -859,8 +1199,9 @@ export function ServerShell({
               )}
             </aside>
           </div>
-          <div ref={setCallSlot} className="empty:hidden" />
-          {account}
+          <Dock slot={callSlot} setSlot={setCallSlot}>
+            {account}
+          </Dock>
         </div>
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">

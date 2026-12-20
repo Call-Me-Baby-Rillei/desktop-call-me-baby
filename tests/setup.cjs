@@ -27,8 +27,10 @@ async function register(username, invite) {
 (async () => {
   const { cookie } = await register("Native", process.env.ADMIN_SETUP_TOKEN);
   const { body } = await post("invites", { uses: 1, hours: 1 }, cookie);
-  await register("Browser", body.code);
+  const browser = await register("Browser", body.code);
   // Banco novo: o servidor e o canal recebem o id 1, usado pelo teste nativo.
-  const server = await post("servers", { name: "Teste" }, cookie);
+  // Público para que a conta do navegador possa entrar.
+  const server = await post("servers", { name: "Teste", public: true }, cookie);
   await post(`servers/${server.body.id}/channels`, { name: "Sala" }, cookie);
+  await post(`servers/${server.body.id}/join`, {}, browser.cookie);
 })();
