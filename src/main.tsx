@@ -21,6 +21,7 @@ import {
 import "./style.css";
 import { AccountCard } from "@/components/AccountCard";
 import { usePresenceSounds } from "@/components/sounds";
+import { TextChannel } from "@/components/TextChannel";
 import { AppHeader } from "@/components/AppHeader";
 import {
   CallPanel,
@@ -109,7 +110,17 @@ function App() {
   const [joining, setJoining] = useState(false);
   const [target, setTarget] = useState<JoinTarget | null>(null);
   const [slug, setSlug] = useState<string | null>(null);
-  const selectServer = useCallback((next: string | null) => setSlug(next), []);
+  // Canal de texto aberto no centro; trocar de servidor fecha.
+  const [text, setText] = useState<number | null>(null);
+  const selectServer = useCallback((next: string | null) => {
+    setSlug(next);
+    setText(null);
+  }, []);
+  const openLink = useCallback(
+    (url: string) =>
+      void invoke("open_link", { url }).catch((e) => setError(String(e))),
+    [],
+  );
   // A chamada atual; trocar de canal espera ela terminar antes de entrar no próximo.
   const call = useRef<Promise<void> | null>(null);
   const request = useCallback<Request>(
@@ -498,6 +509,18 @@ function App() {
             onJoin={(next) => {
               if (!updating) void switchTo(next);
             }}
+            text={text}
+            onSelectText={setText}
+            renderText={({ server, channel }) => (
+              <TextChannel
+                key={channel.id}
+                request={request}
+                server={server}
+                channel={channel}
+                username={user.username}
+                openLink={openLink}
+              />
+            )}
             account={
               <AccountCard
                 username={user.username}
@@ -743,10 +766,11 @@ function App() {
                   <h2 className="text-base font-semibold">
                     {joining
                       ? `Conectando a ${target?.name ?? "canal"}…`
-                      : "Escolha um canal de voz"}
+                      : "Escolha um canal"}
                   </h2>
                   <p className="max-w-xs text-sm leading-6 text-muted-foreground text-pretty">
-                    Ao entrar, você ativa o microfone padrão do computador.
+                    Entre num canal de voz para conversar ou abra um canal de
+                    texto para trocar mensagens.
                   </p>
                   {joining && (
                     <ShellPortal slot="call">

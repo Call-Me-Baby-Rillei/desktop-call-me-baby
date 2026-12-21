@@ -1,24 +1,39 @@
 import { useEffect, useRef } from "react";
 
-// Compartilhado entre o app web e o desktop. Os sons são sintetizados, sem arquivos.
+// Compartilhado entre o app web e o desktop. Os arquivos ficam em public/sounds.
 
 type Cue = "join" | "leave" | "self-join" | "self-leave";
 
-// Frequências em Hz; cada nota começa 90 ms depois da anterior.
-const notes: Record<Cue, number[]> = {
-  join: [659.25, 880],
-  leave: [880, 587.33],
-  "self-join": [523.25, 659.25, 880],
-  "self-leave": [880, 659.25, 440],
+const files = { join: "/sounds/join.mp3", leave: "/sounds/leave.mp3" };
+// Os sons das outras pessoas tocam um pouco mais baixo que os seus.
+const volume: Record<Cue, number> = {
+  "self-join": 0.7,
+  "self-leave": 0.7,
+  join: 0.5,
+  leave: 0.5,
 };
 
 let context: AudioContext | undefined;
+const buffers = new Map<string, Promise<AudioBuffer | null>>();
+
+function load(ctx: AudioContext, url: string) {
+  let buffer = buffers.get(url);
+  if (!buffer) {
+    buffer = fetch(url)
+      .then((res) => res.arrayBuffer())
+      .then((data) => ctx.decodeAudioData(data))
+      .catch(() => null);
+    buffers.set(url, buffer);
+  }
+  return buffer;
+}
 
 /** Cria o áudio durante um clique, antes que o navegador bloqueie o som. */
 export function primeSounds() {
   try {
     context ??= new AudioContext();
     void context.resume();
+    for (const url of Object.values(files)) void load(context, url);
   } catch {
     // Sem Web Audio a chamada segue sem os avisos sonoros.
   }
@@ -27,27 +42,16 @@ export function primeSounds() {
 export function playCue(cue: Cue) {
   primeSounds();
   const ctx = context;
-  if (!ctx || ctx.state !== "running") return;
-  const start = ctx.currentTime + 0.01;
-  notes[cue].forEach((frequency, i) => {
-    const at = start + i * 0.09;
+  if (!ctx) return;
+  const url = cue.endsWith("join") ? files.join : files.leave;
+  void load(ctx, url).then((buffer) => {
+    if (!buffer || ctx.state !== "running") return;
+    const source = ctx.createBufferSource();
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, at);
-    gain.gain.exponentialRampToValueAtTime(0.09, at + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.22);
-    gain.connect(ctx.destination);
-    for (const [type, detune] of [
-      ["sine", 0],
-      ["triangle", 4],
-    ] as const) {
-      const osc = ctx.createOscillator();
-      osc.type = type;
-      osc.frequency.value = frequency;
-      osc.detune.value = detune;
-      osc.connect(gain);
-      osc.start(at);
-      osc.stop(at + 0.24);
-    }
+    gain.gain.value = volume[cue];
+    source.buffer = buffer;
+    source.connect(gain).connect(ctx.destination);
+    source.start();
   });
 }
 

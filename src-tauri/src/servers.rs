@@ -6,6 +6,61 @@ use reqwest::{
 };
 use serde_json::Value;
 
+/// Só aceita rotas de servidores, sem segmentos relativos. A consulta é
+/// permitida apenas com pares chave=número, como ?since=10&wait=1.
+fn valid(path: &str) -> bool {
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    let route_ok = (route == "/servers" || route.starts_with("/servers/"))
+        && route[1..]
+            .split('/')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric()));
+    let query_ok = query.is_empty()
+        || query.split('&').all(|pair| {
+            pair.split_once('=').is_some_and(|(k, v)| {
+                !k.is_empty()
+                    && k.chars().all(|c| c.is_ascii_lowercase())
+                    && !v.is_empty()
+                    && v.chars().all(|c| c.is_ascii_digit())
+            })
+        });
+    route_ok && query_ok && !(path.contains('?') && query.is_empty())
+}
+
+/// Abre um link de mensagem no navegador do sistema, nunca dentro do app.
+#[tauri::command]
+pub fn open_link(url: String) -> Result<(), String> {
+    let ok = (url.starts_with("https://") || url.starts_with("http://"))
+        && url.len() <= 2048
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"');
+    if !ok {
+        return Err("Link inválido.".into());
+    }
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else {
+        std::process::Command::new("open")
+    };
+    cmd.arg(&url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "Não foi possível abrir o link.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn routes() {
+        for ok in ["/servers", "/servers/1", "/servers/1/channels/2/messages/changes?since=10&wait=1", "/servers/1/channels/2/messages?before=5"] {
+            assert!(super::valid(ok), "{ok}");
+        }
+        for bad in ["/auth/me", "/servers/../auth", "/servers/1?", "/servers/1?x=a", "/servers/1?=1", "/servers//1", "/servers/1?since=1&"] {
+            assert!(!super::valid(bad), "{bad}");
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn api(
     auth: tauri::State<'_, Auth>,
@@ -13,11 +68,9 @@ pub async fn api(
     path: String,
     body: Option<Value>,
 ) -> Result<Value, String> {
-    // Só aceita rotas de servidores, sem consulta nem segmentos relativos.
-    let valid = (path == "/servers" || path.starts_with("/servers/"))
-        && path[1..]
-            .split('/')
-            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric()));
+    if !valid(&path) {
+        return Err("Rota inválida.".into());
+    }
     let method = match method.as_str() {
         "GET" => Method::GET,
         "POST" => Method::POST,
@@ -25,9 +78,6 @@ pub async fn api(
         "DELETE" => Method::DELETE,
         _ => return Err("Método inválido.".into()),
     };
-    if !valid {
-        return Err("Rota inválida.".into());
-    }
     let cookie = auth.0.lock().unwrap().clone().ok_or("Entre novamente.")?;
     let mut req = client()?
         .request(method, format!("{}{path}", HOSTS.1))

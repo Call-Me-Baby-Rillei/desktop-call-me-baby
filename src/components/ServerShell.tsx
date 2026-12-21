@@ -13,6 +13,7 @@ import {
   Compass,
   FolderPlus,
   Globe,
+  Hash,
   LoaderCircle,
   LogOut,
   Pencil,
@@ -78,7 +79,8 @@ export type VoiceChannel = {
   serverId: number;
   categoryId: number | null;
   name: string;
-  /** Quem está no canal; vem só no detalhe do servidor. */
+  kind: "voice" | "text";
+  /** Quem está no canal de voz; vem só no detalhe do servidor. */
   people?: Person[];
 };
 export type Person = { id: string; name: string; sharing: boolean };
@@ -162,10 +164,11 @@ function Dock({
   }, [slot]);
   const open = stage !== "closed";
   const merged = stage === "merged";
-  const frame =
-    "border border-sidebar-border bg-card/75 transition-[border-radius,border-color,margin] duration-300 ease-out";
   return (
-    <div className="flex flex-col" data-stage={stage}>
+    <div
+      className="flex flex-col border-t border-sidebar-border bg-card/50"
+      data-stage={stage}
+    >
       <div
         className={cn(
           "grid transition-[grid-template-rows,opacity] duration-300 ease-out",
@@ -173,12 +176,13 @@ function Dock({
         )}
       >
         <div className="min-h-0 overflow-hidden">
+          {/* A divisória some quando as ações se unem ao card da conta. */}
           <div
             className={cn(
-              frame,
+              "border-b transition-[border-color,background-color] duration-300 ease-out",
               merged
-                ? "mb-0 rounded-t-xl rounded-b-none border-b-transparent"
-                : "mb-3 rounded-xl",
+                ? "border-transparent bg-transparent"
+                : "border-sidebar-border bg-card/60",
             )}
           >
             <div ref={setSlot} className={bare} />
@@ -186,17 +190,7 @@ function Dock({
           </div>
         </div>
       </div>
-      <div
-        className={cn(
-          frame,
-          bare,
-          merged
-            ? "rounded-t-none rounded-b-xl border-t-transparent"
-            : "rounded-xl",
-        )}
-      >
-        {children}
-      </div>
+      <div className={bare}>{children}</div>
     </div>
   );
 }
@@ -293,6 +287,7 @@ function NameDialog({
   categories,
   category,
   publicFlag,
+  kindChoice,
   submit,
 }: {
   title: string;
@@ -305,19 +300,24 @@ function NameDialog({
   category?: number | null;
   /** Mostra a opção de servidor público quando definido. */
   publicFlag?: boolean;
+  /** Mostra a escolha entre canal de voz e de texto. */
+  kindChoice?: boolean;
   submit: (
     name: string,
     category: number | null,
     isPublic: boolean,
+    kind: VoiceChannel["kind"],
   ) => Promise<void>;
 }) {
   const [isPublic, setPublic] = useState(Boolean(publicFlag));
+  const [kind, setKind] = useState<VoiceChannel["kind"]>("voice");
   const form = useSubmit(async (data) => {
     const raw = String(data.get("category") ?? "");
     await submit(
       String(data.get("name") ?? ""),
       raw ? Number(raw) : null,
       isPublic,
+      kind,
     );
   });
   return (
@@ -326,6 +326,46 @@ function NameDialog({
         <DialogTitle>{title}</DialogTitle>
         {description && <DialogDescription>{description}</DialogDescription>}
       </DialogHeader>
+      {kindChoice && (
+        <fieldset className="grid gap-2">
+          <legend className="mb-2 text-sm font-medium">Tipo</legend>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                ["voice", "Voz", "Chamada e transmissões", Volume2],
+                ["text", "Texto", "Mensagens com Markdown", Hash],
+              ] as const
+            ).map(([value, title, hint, Icon]) => (
+              <label
+                key={value}
+                className={cn(
+                  "flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 transition-colors has-focus-visible:ring-3 has-focus-visible:ring-ring/50",
+                  kind === value
+                    ? "border-primary/60 bg-primary/10"
+                    : "border-border/70 bg-muted/20 hover:bg-muted/40",
+                )}
+              >
+                <input
+                  type="radio"
+                  name="kind"
+                  value={value}
+                  checked={kind === value}
+                  onChange={() => setKind(value)}
+                  className="sr-only"
+                />
+                <Icon
+                  aria-hidden="true"
+                  className="mt-0.5 size-4 text-primary"
+                />
+                <span className="grid gap-0.5">
+                  <span className="text-sm font-medium">{title}</span>
+                  <span className="text-xs text-muted-foreground">{hint}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
       <div className="grid gap-2">
         <Label htmlFor="dialog-name">{label}</Label>
         <Input
@@ -584,6 +624,9 @@ export function ServerShell({
   activeChannel,
   joining,
   onJoin,
+  text,
+  onSelectText,
+  renderText,
   account,
   invite,
   children,
@@ -597,6 +640,13 @@ export function ServerShell({
   /** Canal em conexão, para desabilitar outras entradas. */
   joining?: number | null;
   onJoin: (target: JoinTarget) => void;
+  /** Canal de texto aberto no centro; a chamada continua na doca. */
+  text?: number | null;
+  onSelectText: (id: number | null) => void;
+  renderText: (open: {
+    server: { id: number; name: string };
+    channel: { id: number; name: string };
+  }) => ReactNode;
   account: ReactNode;
   /** Conteúdo do modal de convites; omitido para quem não pode convidar. */
   invite?: ReactNode;
@@ -682,6 +732,9 @@ export function ServerShell({
 
   const shown = detail && detail.id === currentId ? detail : undefined;
   const base = shown ? `/servers/${shown.id}` : "";
+  const openText = shown?.channels.find(
+    (c) => c.kind === "text" && c.id === text,
+  );
   const admin = Boolean(shown?.admin);
 
   async function change(
@@ -711,17 +764,34 @@ export function ServerShell({
       : [];
 
   function channelRow(ch: VoiceChannel) {
-    const active = activeChannel === ch.id;
+    const text = ch.kind === "text";
+    // A chamada aparece no centro quando nenhum canal de texto está aberto.
+    const active = text
+      ? openText?.id === ch.id
+      : activeChannel === ch.id && !openText;
+    const inCall = !text && activeChannel === ch.id;
     return (
       <li key={ch.id}>
         <div className="group/channel relative">
           <button
             type="button"
-            aria-label={`Entrar em ${ch.name}`}
+            aria-label={
+              text
+                ? `Abrir ${ch.name}`
+                : inCall
+                  ? `Mostrar a chamada em ${ch.name}`
+                  : `Entrar em ${ch.name}`
+            }
             aria-current={active ? "true" : undefined}
-            disabled={joining != null || active}
+            disabled={!text && !inCall && joining != null}
             onClick={() => {
               if (!shown) return;
+              if (text) {
+                onSelectText(ch.id);
+                return;
+              }
+              onSelectText(null);
+              if (inCall) return;
               primeSounds();
               onJoin({
                 id: ch.id,
@@ -743,10 +813,12 @@ export function ServerShell({
                 aria-hidden="true"
                 className="size-4 shrink-0 animate-spin"
               />
+            ) : text ? (
+              <Hash aria-hidden="true" className="size-4 shrink-0" />
             ) : (
               <Volume2
                 aria-hidden="true"
-                className={cn("size-4 shrink-0", active && "text-success")}
+                className={cn("size-4 shrink-0", inCall && "text-success")}
               />
             )}
             <span className="min-w-0 truncate">{ch.name}</span>
@@ -771,7 +843,7 @@ export function ServerShell({
             </span>
           )}
         </div>
-        {active ? (
+        {text ? null : inCall ? (
           <div ref={setPeopleSlot} />
         ) : (
           <ChannelPeople
@@ -904,20 +976,25 @@ export function ServerShell({
       case "channel-new":
         return (
           <NameDialog
-            title="Criar canal de voz"
+            title="Criar canal"
             label="Nome do canal"
             action="Criar canal"
+            kindChoice
             categories={shown?.categories}
             category={m.category}
-            submit={(name, categoryId) =>
-              change("POST", `${base}/channels`, { name, categoryId })
+            submit={(name, categoryId, _public, kind) =>
+              change("POST", `${base}/channels`, { name, categoryId, kind })
             }
           />
         );
       case "channel-edit":
         return (
           <NameDialog
-            title="Editar canal de voz"
+            title={
+              m.channel.kind === "text"
+                ? "Editar canal de texto"
+                : "Editar canal de voz"
+            }
             label="Nome do canal"
             initial={m.channel.name}
             action="Salvar"
@@ -946,11 +1023,12 @@ export function ServerShell({
   return (
     <Slots.Provider value={{ people: peopleSlot, call: callSlot }}>
       <div className="flex min-h-0 w-full flex-1 gap-3 p-3 sm:p-4">
-        <div className="flex w-80 shrink-0 flex-col gap-3">
-          <div className="flex min-h-0 flex-1 gap-3">
+        {/* Servidores, canais e conta formam um só bloco, divididos por bordas. */}
+        <div className="flex w-80 shrink-0 flex-col overflow-hidden rounded-xl border border-sidebar-border bg-sidebar text-sidebar-foreground">
+          <div className="flex min-h-0 flex-1">
             <nav
               aria-label="Servidores"
-              className="flex w-16 shrink-0 flex-col items-center gap-2 overflow-y-auto rounded-xl border border-sidebar-border bg-sidebar py-3"
+              className="flex w-16 shrink-0 flex-col items-center gap-2 overflow-y-auto border-r border-sidebar-border bg-black/15 py-3"
             >
               {servers === undefined ? (
                 <LoaderCircle
@@ -999,11 +1077,11 @@ export function ServerShell({
 
             <aside
               aria-label={shown ? `Canais de ${shown.name}` : "Canais"}
-              className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-sidebar-border bg-sidebar text-sidebar-foreground"
+              className="flex min-w-0 flex-1 flex-col overflow-hidden"
             >
               {shown ? (
                 <>
-                  <header className="flex shrink-0 items-center gap-1 border-b border-sidebar-border/70 py-2 pr-1.5 pl-3">
+                  <header className="flex shrink-0 items-center gap-1 border-b border-sidebar-border py-2 pr-1.5 pl-3">
                     <h1
                       className="min-w-0 flex-1 truncate text-sm font-semibold"
                       title={shown.name}
@@ -1224,7 +1302,14 @@ export function ServerShell({
               </button>
             </div>
           )}
-          {children}
+          {openText &&
+            shown &&
+            renderText({
+              server: { id: shown.id, name: shown.name },
+              channel: { id: openText.id, name: openText.name },
+            })}
+          {/* A chamada continua montada, só escondida, com um canal de texto aberto. */}
+          <div className={openText ? "hidden" : "contents"}>{children}</div>
         </div>
 
         <Dialog

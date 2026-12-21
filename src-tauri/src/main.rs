@@ -111,6 +111,7 @@ fn main() {
             auth::restore,
             auth::logout,
             servers::api,
+            servers::open_link,
             video::windows,
             metrics::open_metrics,
             update::check_update,
